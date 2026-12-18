@@ -41,6 +41,33 @@ func TestEmailConfigValidation(t *testing.T) {
 	}
 }
 
+func TestPlaceholderSecretsAllowedOnlyInDevelopment(t *testing.T) {
+	for _, env := range []string{"dev", "local", "test", "production"} {
+		t.Run(env, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.App.Env = env
+			cfg.Email = Email{
+				IdempotencySecret: "change_me_with_a_long_placeholder_secret",
+				Senders:           []domainemail.Sender{{ID: "main", Email: "no-reply@example.com", Name: "Example"}},
+				DefaultSenderID:   "main", AppName: "Example",
+			}
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "EMAIL_IDEMPOTENCY_SECRET must be replaced") {
+				t.Fatalf("Validate = %v, want placeholder secret error", err)
+			}
+		})
+	}
+	development := validConfig()
+	development.App.Env = "development"
+	development.Email = Email{
+		IdempotencySecret: "change_me_with_a_long_placeholder_secret",
+		Senders:           []domainemail.Sender{{ID: "main", Email: "no-reply@example.com", Name: "Example"}},
+		DefaultSenderID:   "main", AppName: "Example",
+	}
+	if err := development.Validate(); err != nil {
+		t.Fatalf("development Validate = %v, want nil", err)
+	}
+}
+
 func TestParseEmailSenders(t *testing.T) {
 	tests := []struct {
 		name string

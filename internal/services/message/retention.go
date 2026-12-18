@@ -2,6 +2,7 @@ package message
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/zazhedho/logus"
@@ -10,9 +11,13 @@ import (
 const (
 	retentionBatchSize = 1000
 	retentionInterval  = time.Hour
+	maxRetentionDays   = 106751
 )
 
 func (s *Service) PurgeOnce(ctx context.Context) (int64, error) {
+	if s.options.RetentionDays < 1 || s.options.RetentionDays > maxRetentionDays {
+		return 0, fmt.Errorf("retention days must be between 1 and %d", maxRetentionDays)
+	}
 	before := s.options.Now().Add(-time.Duration(s.options.RetentionDays) * 24 * time.Hour)
 	return s.repo.DeleteFinishedBefore(ctx, before, retentionBatchSize)
 }

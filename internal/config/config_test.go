@@ -26,6 +26,18 @@ func TestValidateRequiresRabbitMQ(t *testing.T) {
 	}
 }
 
+func TestValidateRetentionDaysCannotOverflow(t *testing.T) {
+	cfg := validConfig()
+	cfg.Retention.Days = 106752
+	if problems := cfg.validateWorkers(); len(problems) != 1 || !strings.Contains(problems[0], "EMAIL_RETENTION_DAYS") {
+		t.Fatalf("validateWorkers = %v, want an EMAIL_RETENTION_DAYS range error", problems)
+	}
+	cfg.Retention.Days = 106751
+	if problems := cfg.validateWorkers(); len(problems) != 0 {
+		t.Fatalf("validateWorkers at safe boundary = %v, want no error", problems)
+	}
+}
+
 func TestRabbitMQQueuesFromChannels(t *testing.T) {
 	t.Setenv("RABBITMQ_URL", "amqp://localhost:5673/")
 	got := FromEnv().RabbitMQ.Queues

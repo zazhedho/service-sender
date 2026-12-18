@@ -135,6 +135,41 @@ func TestOTPSubjectExcludesCode(t *testing.T) {
 	}
 }
 
+func TestOTPSubjectDoesNotUseRequestAppName(t *testing.T) {
+	enq := &enqueuerStub{}
+	_, err := testService(enq).SendOTP(context.Background(), dtoemail.OTPRequest{
+		To: "person@example.com", Code: "482913", ExpiresInMinutes: 5, AppName: "482913",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload domainemail.PayloadV1
+	if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payload.Subject, "482913") {
+		t.Fatalf("OTP code leaked into subject %q", payload.Subject)
+	}
+}
+
+func TestPasswordResetSubjectDoesNotUseRequestAppName(t *testing.T) {
+	resetURL := "https://reset.example.com/token"
+	enq := &enqueuerStub{}
+	_, err := testService(enq).SendPasswordReset(context.Background(), dtoemail.PasswordResetRequest{
+		To: "person@example.com", ResetURL: resetURL, ExpiresInMinutes: 15, AppName: resetURL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload domainemail.PayloadV1
+	if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payload.Subject, resetURL) {
+		t.Fatalf("reset URL leaked into subject %q", payload.Subject)
+	}
+}
+
 func TestResetURLRules(t *testing.T) {
 	cases := []struct {
 		name    string

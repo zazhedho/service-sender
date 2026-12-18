@@ -125,7 +125,7 @@ Salam,
 </html>`,
 	},
 	"otp": {
-		Subject: "Kode verifikasi {{.AppName}}",
+		Subject: "Kode verifikasi",
 		Text: `Kode verifikasi pendaftaran kamu: {{.Code}}
 Kode ini akan kadaluarsa dalam {{.ExpiresInMinutes}} menit.
 Jika kamu tidak merasa mendaftar, abaikan email ini.`,
@@ -146,7 +146,7 @@ Jika kamu tidak merasa mendaftar, abaikan email ini.`,
 </html>`,
 	},
 	"password_reset": {
-		Subject: "Reset password {{.AppName}}",
+		Subject: "Reset password",
 		Text: `Kami menerima permintaan reset password untuk akun {{.AppName}}.
 Link reset: {{.ResetURL}}
 Link ini kadaluarsa dalam {{.ExpiresInMinutes}} menit.

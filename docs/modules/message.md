@@ -15,7 +15,7 @@ The response omits `request_hash` and `idempotency_key`. A missing or malformed 
 - `DATABASE_URL` or `DB_*`: Postgres connection.
 - `RABBITMQ_URL`: RabbitMQ connection; the publisher reconnects in the background.
 - `OUTBOX_BATCH_SIZE` (100) and `OUTBOX_POLL_INTERVAL` (1s): relay batch and idle poll interval.
-- `EMAIL_RETENTION_DAYS` (90): retention for completed jobs.
+- `EMAIL_RETENTION_DAYS` (90): retention for completed jobs; valid range is 1–106751 days.
 - `EMAIL_API_KEY`: API key for the status endpoint.
 - `BREVO_API_KEY`: optional key for provider event lookup on jobs with `provider_message_id`.
 

@@ -11,25 +11,29 @@ import (
 )
 
 func normalizeRecipients(raw []string) ([]string, error) {
-	seen := make(map[string]bool, len(raw))
-	recipients := make([]string, 0, len(raw))
+	capacity := min(len(raw), 51)
+	seen := make(map[string]struct{}, capacity)
+	recipients := make([]string, 0, min(capacity, 50))
 	for _, value := range raw {
 		address := strings.ToLower(strings.TrimSpace(value))
-		if address == "" || seen[address] {
+		if address == "" {
 			continue
+		}
+		if _, ok := seen[address]; ok {
+			continue
+		}
+		if len(recipients) == 50 {
+			return nil, domainemail.ErrTooManyRecipients
 		}
 		parsed, err := mail.ParseAddress(address)
 		if err != nil || parsed.Address != address {
 			return nil, domainemail.ErrInvalidEmail
 		}
-		seen[address] = true
+		seen[address] = struct{}{}
 		recipients = append(recipients, address)
 	}
 	if len(recipients) == 0 {
 		return nil, domainemail.ErrNoRecipients
-	}
-	if len(recipients) > 50 {
-		return nil, domainemail.ErrTooManyRecipients
 	}
 	return recipients, nil
 }

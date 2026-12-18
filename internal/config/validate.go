@@ -15,6 +15,8 @@ import (
 	domainemail "service-sender/internal/domain/email"
 )
 
+const maxRetentionDays = 106751
+
 func (c Config) Validate() error {
 	var problems []string
 	if err := gokit.EnvErrors(); err != nil {
@@ -134,8 +136,8 @@ func (c Config) validateWorkers() []string {
 	if c.Outbox.PollInterval <= 0 {
 		problems = append(problems, "OUTBOX_POLL_INTERVAL must be greater than zero")
 	}
-	if c.Retention.Days < 1 {
-		problems = append(problems, "EMAIL_RETENTION_DAYS must be greater than zero")
+	if c.Retention.Days < 1 || c.Retention.Days > maxRetentionDays {
+		problems = append(problems, "EMAIL_RETENTION_DAYS must be between 1 and 106751")
 	}
 	return problems
 }
@@ -215,10 +217,5 @@ func validPort(value string) bool {
 }
 
 func (c Config) isDevelopment() bool {
-	switch strings.ToLower(strings.TrimSpace(c.App.Env)) {
-	case "development", "dev", "local", "test":
-		return true
-	default:
-		return false
-	}
+	return strings.EqualFold(strings.TrimSpace(c.App.Env), "development")
 }

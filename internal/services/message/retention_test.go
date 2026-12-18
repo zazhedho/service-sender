@@ -14,3 +14,11 @@ func TestPurgeOnceUsesRetentionDays(t *testing.T) {
 		t.Fatalf("PurgeOnce = %d, %v; delete before/limit = %s/%d", count, err, repo.deleteBefore, repo.deleteLimit)
 	}
 }
+
+func TestPurgeOnceRejectsOverflowingRetentionDays(t *testing.T) {
+	repo := &repositoryStub{}
+	_, err := NewService(repo, nil, Options{RetentionDays: 106752}).PurgeOnce(context.Background())
+	if err == nil || repo.deleteCount != 0 || !repo.deleteBefore.IsZero() {
+		t.Fatalf("PurgeOnce = %v, delete count/cutoff = %d/%s; want range error without deletion", err, repo.deleteCount, repo.deleteBefore)
+	}
+}
