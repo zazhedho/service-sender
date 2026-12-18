@@ -429,7 +429,7 @@ The `X-App-Name` header is not read.
 - [ ] **Step 1: Write the failing test.** Add `TestPayloadMatchesJSONSchema` in `internal/domain/email`. It validates a marshalled `PayloadV1` against `docs/contracts/message.email.v1.schema.json`, using a schema library already in `go.mod` if one exists. Otherwise it asserts that the schema's `required` keys equal the struct's JSON keys.
 - [ ] **Step 2:** Run it. Expected: FAIL.
 - [ ] **Step 3:** Write the docs and delete the leftovers.
-  - `grep -rn "SMTP_\|OTP_\|RESET_\|JWT_\|REDIS_\|ENABLE_DB" --exclude-dir=.git .` returns only `docs/superpowers/` history.
+  - `git grep -nE '(^|[^A-Z_])(SMTP|OTP|RESET|JWT|REDIS)_|ENABLE_DB' -- . ':!docs/superpowers'` prints nothing. `git grep` searches only tracked files, so the untracked `.env` is never read. The `[^A-Z_]` prefix keeps the new `EMAIL_RESET_URL_HOSTS` from matching.
 - [ ] **Step 4:** Run the full gate, `make lint`, and `docker build .` from a `git archive HEAD` copy. Expected: all PASS, and the image builds.
 - [ ] **Step 5:** Commit with `docs: add message contracts, module docs and deploy config`.
 
