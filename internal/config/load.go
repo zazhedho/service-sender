@@ -11,13 +11,14 @@ import (
 const maxSizeMB = 1024
 
 func FromEnv() Config {
+	appName := gokit.GetEnv("APP_NAME", "")
 	queues := make([]Queue, 0, len(domainmessage.Channels))
 	for _, channel := range domainmessage.Channels {
 		queues = append(queues, Queue{Name: channel.Queue(), RoutingKey: channel.RoutingKey()})
 	}
 	return Config{
 		App: App{
-			Name:     gokit.GetEnv("APP_NAME", ""),
+			Name:     appName,
 			Env:      gokit.GetEnv("APP_ENV", ""),
 			Port:     gokit.GetEnv("PORT", ""),
 			Timezone: gokit.GetEnv("APP_TIMEZONE", "Asia/Jakarta"),
@@ -56,6 +57,7 @@ func FromEnv() Config {
 			PollInterval: gokit.GetEnv("OUTBOX_POLL_INTERVAL", time.Second),
 		},
 		Retention: Retention{Days: gokit.GetEnv("EMAIL_RETENTION_DAYS", 90)},
+		Email:     emailFromEnv(appName),
 		MCP:       mcpFromEnv(),
 	}
 }

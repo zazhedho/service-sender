@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	domainemail "service-sender/internal/domain/email"
 )
 
 type Config struct {
@@ -57,7 +59,14 @@ type Outbox struct {
 
 type Retention struct{ Days int }
 
-type Email struct{}
+type Email struct {
+	IdempotencySecret string
+	Senders           []domainemail.Sender
+	DefaultSenderID   string
+	AppName           string
+	ResetURLHosts     []string
+	sendersError      string
+}
 
 type MCP struct {
 	Enabled   bool

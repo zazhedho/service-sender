@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateRequiresDatabase(t *testing.T) {
@@ -36,8 +37,15 @@ func TestRabbitMQQueuesFromChannels(t *testing.T) {
 
 func validConfig() Config {
 	return Config{
-		App:       App{Name: "sender-test", Env: "test", Port: "8080", Timezone: "UTC"},
-		Database:  Database{URL: "postgres://localhost/test?sslmode=disable"},
+		App: App{Name: "sender-test", Env: "test", Port: "8080", Timezone: "UTC"},
+		HTTP: HTTP{
+			ReadHeaderTimeout: time.Second, ReadTimeout: time.Second, WriteTimeout: time.Second,
+			IdleTimeout: time.Second, ShutdownTimeout: time.Second, MaxBodyBytes: 10 << 20,
+		},
+		Database: Database{
+			URL: "postgres://localhost/test?sslmode=disable", SSLMode: "disable",
+			MaxOpenConns: 100, MaxIdleConns: 10, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: 5 * time.Minute,
+		},
 		API:       API{Key: strings.Repeat("k", 32)},
 		RabbitMQ:  RabbitMQ{URL: "amqp://test:test@localhost:5672/"},
 		Outbox:    Outbox{BatchSize: 100, PollInterval: 1},

@@ -11,6 +11,8 @@ import (
 	"unicode"
 
 	"github.com/zazhedho/gokit"
+
+	domainemail "service-sender/internal/domain/email"
 )
 
 func (c Config) Validate() error {
@@ -20,7 +22,7 @@ func (c Config) Validate() error {
 	}
 	for _, check := range [][]string{
 		c.validateApp(), c.validateHTTP(), c.validateDatabase(), c.validateAPI(),
-		c.validateRabbitMQ(), c.validateWorkers(), c.validateMCP(), c.validatePlaceholders(),
+		c.validateRabbitMQ(), c.validateWorkers(), c.validateEmail(), c.validateMCP(), c.validatePlaceholders(),
 	} {
 		problems = append(problems, check...)
 	}
@@ -138,6 +140,35 @@ func (c Config) validateWorkers() []string {
 	return problems
 }
 
+func (c Config) validateEmail() []string {
+	var problems []string
+	if len(c.Email.IdempotencySecret) < 32 {
+		problems = append(problems, "EMAIL_IDEMPOTENCY_SECRET must be at least 32 characters")
+	}
+	if c.Email.sendersError != "" {
+		problems = append(problems, c.Email.sendersError)
+	}
+	if len(c.Email.Senders) == 0 {
+		problems = append(problems, "EMAIL_VERIFIED_SENDERS must contain at least one sender")
+	}
+	if !hasSender(c.Email.Senders, c.Email.DefaultSenderID) {
+		problems = append(problems, "EMAIL_DEFAULT_SENDER_ID must match a verified sender")
+	}
+	if strings.TrimSpace(c.Email.AppName) == "" || strings.ContainsAny(c.Email.AppName, "\r\n") || len([]rune(c.Email.AppName)) > 100 {
+		problems = append(problems, "EMAIL_APP_NAME must be nonempty, at most 100 characters, and contain no newlines")
+	}
+	return problems
+}
+
+func hasSender(senders []domainemail.Sender, id string) bool {
+	for _, sender := range senders {
+		if sender.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (c Config) validateMCP() []string {
 	if !c.MCP.Enabled {
 		return nil
@@ -159,7 +190,7 @@ func (c Config) validatePlaceholders() []string {
 	}
 	var problems []string
 	for _, secret := range []struct{ key, value string }{
-		{"EMAIL_API_KEY", c.API.Key}, {"MCP_SERVER_KEY", c.MCP.ServerKey},
+		{"EMAIL_API_KEY", c.API.Key}, {"EMAIL_IDEMPOTENCY_SECRET", c.Email.IdempotencySecret}, {"MCP_SERVER_KEY", c.MCP.ServerKey},
 	} {
 		value := strings.ToLower(strings.TrimSpace(secret.value))
 		if strings.HasPrefix(value, "change_me") || strings.HasPrefix(value, "changeme") || strings.HasPrefix(value, "your_") {
