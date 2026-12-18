@@ -7,8 +7,6 @@ services:
     environment:
       APP_ENV: production
       PORT: "8080"
-      ENABLE_DB: "false"
-      MCP_ENABLED: "true"
       MCP_ADDR: "0.0.0.0:8081"
     ports:
       - "127.0.0.1:8088:8080"
