@@ -117,7 +117,7 @@ After this task the service serves only health routes. The email endpoints come 
 - [ ] **Step 1: Write the failing tests** by porting from starter-kit:
   - `lifecycle_test.go` unchanged.
   - `config_test.go`: missing `DATABASE_URL`/`DB_*` fails `Validate`, and missing `RABBITMQ_URL` fails `Validate`.
-  - `routes_test.go`: port starter-kit `TestRouteTable` (health routes plus every route of each entry in `modules`), so later tasks need no edit here. Port the alphabetical/unique check without the "modules is empty" fatal. In the duplicate-route test, duplicate `GET /healthcheck` instead of `/location/province`.
+  - `routes_test.go`: port starter-kit `TestRouteTable` (health routes plus every route of each entry in `modules`), so later tasks need no edit here. Port the alphabetical/unique check without the "modules is empty" fatal. In the duplicate-route test, add two module entries that both register `GET /api/duplicate`; health routes are outside `/api`, so a module cannot duplicate `/healthcheck`.
   - `health` test: `/readyz` returns 503 while draining and 503 when the DB ping fails.
   - `internal/app`: port starter-kit `TestRunMigrateOnlyDoesNotListen` with the migrate hook stubbed, so it needs no database and no `migrations/`.
   - `mcpserver`: port the old auth cases (missing, duplicated, wrong scheme and wrong key give 401; a correct key reaches the transport).
