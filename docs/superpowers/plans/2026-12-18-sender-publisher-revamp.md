@@ -70,6 +70,7 @@ Channel modules call the `message` service directly to enqueue, so the transacti
 
 **Files:**
 - Delete: `internal/{domain,dto,interfaces,repositories,services,handlers/http}/{user,role,permission,menu,session,auth,otp,reset}` (only the subfolders that exist), plus:
+  - For this repository's flat `internal/dto` package, delete `menu.go`, `otp.go`, `password_reset.go`, `permission.go`, `role.go` and `user.go`; keep `email.go`.
   - `middlewares/{auth,rate_limiter,password_reset_test}.go` and `middlewares/auth_test.go` (keep `cors`, `recovery`, `request_logger`, `ctx` and `api_key` until Task 2)
   - `pkg/security`, `pkg/storage`, `pkg/filter`, `infrastructure/media`, `infrastructure/database/redis.go`
   - `pkg/config/{otp,password_reset,app_conf}.go`
