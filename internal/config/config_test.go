@@ -1,0 +1,38 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestValidateRequiresDatabase(t *testing.T) {
+	cfg := validConfig()
+	cfg.Database = Database{}
+
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatalf("Validate = %v, want missing database error", err)
+	}
+}
+
+func TestValidateRequiresRabbitMQ(t *testing.T) {
+	cfg := validConfig()
+	cfg.RabbitMQ.URL = ""
+
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "RABBITMQ_URL") {
+		t.Fatalf("Validate = %v, want missing RabbitMQ error", err)
+	}
+}
+
+func validConfig() Config {
+	return Config{
+		App:       App{Name: "sender-test", Env: "test", Port: "8080", Timezone: "UTC"},
+		Database:  Database{URL: "postgres://localhost/test?sslmode=disable"},
+		API:       API{Key: strings.Repeat("k", 32)},
+		RabbitMQ:  RabbitMQ{URL: "amqp://test:test@localhost:5672/"},
+		Outbox:    Outbox{BatchSize: 100, PollInterval: 1},
+		Retention: Retention{Days: 90},
+		MCP:       MCP{Addr: "127.0.0.1:8081"},
+	}
+}

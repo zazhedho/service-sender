@@ -1,48 +1,51 @@
 package router
 
 import (
-	"net/http"
+	"fmt"
 
 	"github.com/gin-gonic/gin"
+	"github.com/zazhedho/gokit"
 
-	emailHandler "service-sender/internal/handlers/http/email"
-	emailService "service-sender/internal/services/email"
-	"service-sender/middlewares"
-	"service-sender/pkg/logger"
-	"service-sender/pkg/mailer"
+	"service-sender/internal/router/module"
 )
 
-type Routes struct {
-	App *gin.Engine
-}
-
-func (r *Routes) EmailRoutes() {
-	var sender mailer.EmailSender
-	configuredSender, err := mailer.NewBrevoSenderFromEnv()
-	if err != nil {
-		logger.WriteLog(logger.LogLevelError, "Email sender not configured: "+err.Error())
-	} else {
-		sender = configuredSender
+func validate(d module.Deps) error {
+	var missing []string
+	if d.DB == nil {
+		missing = append(missing, "DB")
 	}
-
-	svc := emailService.NewEmailService(sender)
-	h := emailHandler.NewEmailHandler(svc)
-	group := r.App.Group("/api/email")
-	group.POST("/send", middlewares.APIKeyMiddleware("EMAIL_API_KEY"), h.SendEmail)
+	if d.SQLDB == nil {
+		missing = append(missing, "SQLDB")
+	}
+	if d.Lifecycle == nil {
+		missing = append(missing, "Lifecycle")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("router deps incomplete: %v", missing)
+	}
+	return nil
 }
 
-func NewRoutes() *Routes {
-	app := gin.Default()
+func New(d module.Deps) (*gin.Engine, error) {
+	if err := validate(d); err != nil {
+		return nil, err
+	}
+	engine := gin.New()
+	if err := engine.SetTrustedProxies(d.Config.HTTP.TrustedProxies); err != nil {
+		return nil, fmt.Errorf("set trusted proxies: %w", err)
+	}
+	engine.Use(gokit.RequestIDMiddleware())
+	engine.Use(gokit.Recovery())
+	engine.Use(gokit.CORS(gokit.CORSOptions{}))
+	engine.Use(requestLogger())
+	engine.Use(bodyLimit(d.Config.HTTP.MaxBodyBytes))
+	registerHealth(engine, d)
 
-	app.Use(middlewares.CORS())
-	app.Use(gin.CustomRecovery(middlewares.ErrorHandler))
-	app.Use(middlewares.SetContextId())
-	app.Use(middlewares.RequestLogger())
-
-	app.GET("/healthcheck", func(ctx *gin.Context) {
-		logger.WriteLogWithContext(ctx, logger.LogLevelDebug, "ClientIP: "+ctx.ClientIP())
-		ctx.JSON(http.StatusOK, gin.H{"message": "OK!!"})
-	})
-
-	return &Routes{App: app}
+	api := engine.Group("/api")
+	for _, entry := range modules {
+		if err := entry.Register(api, d); err != nil {
+			return nil, fmt.Errorf("register %s routes: %w", entry.Name, err)
+		}
+	}
+	return engine, nil
 }
