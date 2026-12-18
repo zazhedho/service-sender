@@ -47,3 +47,10 @@ type OutboxResult struct {
 	Published bool
 	NextTryAt time.Time
 }
+
+type ProviderEvent struct {
+	Email  string `json:"email"`
+	Event  string `json:"event"`
+	Date   string `json:"date"`
+	Reason string `json:"reason,omitempty"`
+}

@@ -6,12 +6,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 
-	"service-sender/internal/config"
 	"service-sender/internal/router/module"
+	"service-sender/internal/testutil/routertest"
 )
 
 func TestNewRejectsIncompleteDeps(t *testing.T) {
@@ -22,18 +20,9 @@ func TestNewRejectsIncompleteDeps(t *testing.T) {
 
 func TestReadyzReturns503WhenDrainingOrDatabasePingFails(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	db, mock, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	deps, mock := routertest.NewDepsWithMock(t, nil)
 	mock.ExpectPing().WillReturnError(errors.New("database unavailable"))
-	engine, err := New(module.Deps{
-		Config:    config.Config{},
-		DB:        &gorm.DB{},
-		SQLDB:     db,
-		Lifecycle: &module.Lifecycle{},
-	})
+	engine, err := New(deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +35,9 @@ func TestReadyzReturns503WhenDrainingOrDatabasePingFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	draining := &module.Lifecycle{}
-	draining.Drain()
-	db2, mock2, err := sqlmock.New(sqlmock.MonitorPingsOption(true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db2.Close() })
-	engine, err = New(module.Deps{DB: &gorm.DB{}, SQLDB: db2, Lifecycle: draining})
+	draining := routertest.NewDeps(t, nil)
+	draining.Lifecycle.Drain()
+	engine, err = New(draining)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +45,5 @@ func TestReadyzReturns503WhenDrainingOrDatabasePingFails(t *testing.T) {
 	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("draining readyz status = %d, want 503", response.Code)
-	}
-	if err := mock2.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
 	}
 }

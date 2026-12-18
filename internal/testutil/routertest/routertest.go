@@ -39,6 +39,15 @@ func newDryRunDB(t *testing.T) (*gorm.DB, *sql.DB, sqlmock.Sqlmock) {
 func NewDepsWithMock(t *testing.T, mutate func(*config.Config)) (module.Deps, sqlmock.Sqlmock) {
 	t.Helper()
 	db, sqlDB, mock := newDryRunDB(t)
+	lifecycle := &module.Lifecycle{}
+	t.Cleanup(func() {
+		lifecycle.Drain()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := lifecycle.Close(ctx); err != nil {
+			t.Errorf("close test lifecycle: %v", err)
+		}
+	})
 	cfg := config.Config{
 		App: config.App{Name: "sender-test", Env: "test", Port: "8080", Timezone: "UTC"},
 		HTTP: config.HTTP{
@@ -56,7 +65,7 @@ func NewDepsWithMock(t *testing.T, mutate func(*config.Config)) (module.Deps, sq
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	return module.Deps{Config: cfg, DB: db, SQLDB: sqlDB, Lifecycle: &module.Lifecycle{}}, mock
+	return module.Deps{Config: cfg, DB: db, SQLDB: sqlDB, Lifecycle: lifecycle}, mock
 }
 
 func NewDeps(t *testing.T, mutate func(*config.Config)) module.Deps {

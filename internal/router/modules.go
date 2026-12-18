@@ -1,5 +1,8 @@
 package router
 
-import "service-sender/internal/router/module"
+import (
+	routermessage "service-sender/internal/router/message"
+	"service-sender/internal/router/module"
+)
 
-var modules = []module.Entry{}
+var modules = []module.Entry{{Name: "message", Register: routermessage.Register}}
