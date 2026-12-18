@@ -57,7 +57,7 @@ Channel modules call the `message` service directly to enqueue, so the transacti
 
 ## Review Focus
 
-1. **RabbitMQ is down at startup or goes down mid-run.** The app still starts. `POST` still returns `202`. Jobs stay `queued` and are published once the broker is back. Tested in Task 4 (publisher error leaves the row) and Task 3 (app starts without the broker).
+1. **RabbitMQ is down at startup or goes down mid-run.** The app still starts. `POST` still returns `202`. Jobs stay `queued` and are published once the broker is back. Tested in Task 3 and Task 5 (a publish failure leaves the row and backs off) and Task 4 (`TestAppStartsWithoutRabbitMQ`).
 2. **Two concurrent requests use the same `idempotency_key` and recipient.** Exactly one job is created and both callers get the same `job_id`. Tested in Task 3 (repository race test).
 3. **The same address is written differently**, for example `"A@X.com"` and `" a@x.com "` in one `to[]`. Only one job is created. Tested in Task 6.
 4. **Shutdown while the relay is mid-batch.** The transaction either commits or rolls back as a whole. No outbox row is deleted without `published`, and none is lost. Tested in Task 4 (ctx canceled inside the publish).
