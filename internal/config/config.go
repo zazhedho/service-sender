@@ -69,9 +69,10 @@ type Email struct {
 }
 
 type MCP struct {
-	Enabled   bool
-	Addr      string
-	ServerKey string
+	Enabled     bool
+	Addr        string
+	ServerKey   string
+	BrevoAPIKey string
 }
 
 func (d Database) DSN(timezone string) string {

@@ -58,6 +58,16 @@ func TestRouteTable(t *testing.T) {
 	}
 }
 
+func TestToolsNotRegisteredWhenMCPDisabled(t *testing.T) {
+	d := routertest.NewDeps(t, nil)
+	if d.MCP != nil {
+		t.Fatal("MCP dependency is non-nil while MCP is disabled")
+	}
+	if _, err := New(d); err != nil {
+		t.Fatalf("New router without MCP = %v", err)
+	}
+}
+
 func TestModulesAreAlphabeticalAndUnique(t *testing.T) {
 	seen := make(map[string]bool, len(modules))
 	for i, entry := range modules {

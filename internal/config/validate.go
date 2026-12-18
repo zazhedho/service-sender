@@ -190,7 +190,8 @@ func (c Config) validatePlaceholders() []string {
 	}
 	var problems []string
 	for _, secret := range []struct{ key, value string }{
-		{"EMAIL_API_KEY", c.API.Key}, {"EMAIL_IDEMPOTENCY_SECRET", c.Email.IdempotencySecret}, {"MCP_SERVER_KEY", c.MCP.ServerKey},
+		{"EMAIL_API_KEY", c.API.Key}, {"EMAIL_IDEMPOTENCY_SECRET", c.Email.IdempotencySecret},
+		{"MCP_SERVER_KEY", c.MCP.ServerKey}, {"BREVO_API_KEY", c.MCP.BrevoAPIKey},
 	} {
 		value := strings.ToLower(strings.TrimSpace(secret.value))
 		if strings.HasPrefix(value, "change_me") || strings.HasPrefix(value, "changeme") || strings.HasPrefix(value, "your_") {

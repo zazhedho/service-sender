@@ -22,3 +22,10 @@ func TestMCPDisabledIgnoresServerKey(t *testing.T) {
 		t.Fatalf("MCP config = %+v", cfg)
 	}
 }
+
+func TestMCPConfigLoadsBrevoAPIKey(t *testing.T) {
+	t.Setenv("BREVO_API_KEY", "fake-brevo-key")
+	if got := mcpFromEnv().BrevoAPIKey; got != "fake-brevo-key" {
+		t.Fatalf("Brevo API key = %q, want configured value", got)
+	}
+}
