@@ -4,11 +4,17 @@ import (
 	"time"
 
 	"github.com/zazhedho/gokit"
+
+	domainmessage "service-sender/internal/domain/message"
 )
 
 const maxSizeMB = 1024
 
 func FromEnv() Config {
+	queues := make([]Queue, 0, len(domainmessage.Channels))
+	for _, channel := range domainmessage.Channels {
+		queues = append(queues, Queue{Name: channel.Queue(), RoutingKey: channel.RoutingKey()})
+	}
 	return Config{
 		App: App{
 			Name:     gokit.GetEnv("APP_NAME", ""),
@@ -44,7 +50,7 @@ func FromEnv() Config {
 			Path: gokit.GetEnv("PATH_MIGRATE", "file://migrations"),
 		},
 		API:      API{Key: gokit.GetEnv("EMAIL_API_KEY", "")},
-		RabbitMQ: RabbitMQ{URL: gokit.GetEnv("RABBITMQ_URL", "")},
+		RabbitMQ: RabbitMQ{URL: gokit.GetEnv("RABBITMQ_URL", ""), Queues: queues},
 		Outbox: Outbox{
 			BatchSize:    gokit.GetEnv("OUTBOX_BATCH_SIZE", 100),
 			PollInterval: gokit.GetEnv("OUTBOX_POLL_INTERVAL", time.Second),

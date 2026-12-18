@@ -25,6 +25,15 @@ func TestValidateRequiresRabbitMQ(t *testing.T) {
 	}
 }
 
+func TestRabbitMQQueuesFromChannels(t *testing.T) {
+	t.Setenv("RABBITMQ_URL", "amqp://localhost:5673/")
+	got := FromEnv().RabbitMQ.Queues
+	want := []Queue{{Name: "message.email", RoutingKey: "message.email.v1"}}
+	if len(got) != len(want) || got[0] != want[0] {
+		t.Fatalf("RabbitMQ queues = %+v, want %+v", got, want)
+	}
+}
+
 func validConfig() Config {
 	return Config{
 		App:       App{Name: "sender-test", Env: "test", Port: "8080", Timezone: "UTC"},

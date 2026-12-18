@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"service-sender/internal/config"
+	"service-sender/internal/infrastructure/rabbitmq"
 )
 
 type Deps struct {
@@ -15,6 +16,7 @@ type Deps struct {
 	DB        *gorm.DB
 	SQLDB     *sql.DB
 	MCP       *mcpsdk.Server
+	Publisher *rabbitmq.Publisher
 	Lifecycle *Lifecycle
 }
 

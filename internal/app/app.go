@@ -20,6 +20,7 @@ import (
 	"service-sender/internal/config"
 	"service-sender/internal/infrastructure/database"
 	"service-sender/internal/infrastructure/mcpserver"
+	"service-sender/internal/infrastructure/rabbitmq"
 	"service-sender/internal/router"
 	"service-sender/internal/router/module"
 )
@@ -28,6 +29,7 @@ type App struct {
 	cfg         config.Config
 	db          *gorm.DB
 	sqlDB       *sql.DB
+	publisher   *rabbitmq.Publisher
 	mcp         *mcpsdk.Server
 	mcpHTTP     *http.Server
 	mcpListener net.Listener
@@ -135,6 +137,11 @@ func newApp(ctx context.Context, cfg config.Config, d deps) (*App, error) {
 	if a.db, a.sqlDB, err = openDB(cfg.Database, cfg.App.Timezone); err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	queues := make([]rabbitmq.QueueSpec, 0, len(cfg.RabbitMQ.Queues))
+	for _, queue := range cfg.RabbitMQ.Queues {
+		queues = append(queues, rabbitmq.QueueSpec{Queue: queue.Name, RoutingKey: queue.RoutingKey})
+	}
+	a.publisher = rabbitmq.New(cfg.RabbitMQ.URL, queues)
 	if cfg.MCP.Enabled {
 		mcp, handler := mcpserver.New(cfg.MCP)
 		a.mcp = mcp
@@ -155,7 +162,7 @@ func newApp(ctx context.Context, cfg config.Config, d deps) (*App, error) {
 }
 
 func (a *App) ModuleDeps() module.Deps {
-	return module.Deps{Config: a.cfg, DB: a.db, SQLDB: a.sqlDB, MCP: a.mcp, Lifecycle: a.lifecycle}
+	return module.Deps{Config: a.cfg, DB: a.db, SQLDB: a.sqlDB, MCP: a.mcp, Publisher: a.publisher, Lifecycle: a.lifecycle}
 }
 
 func (a *App) buildRoutes() error {
@@ -194,11 +201,16 @@ func (a *App) closeBy(deadline time.Time) error {
 	}
 	a.closed = true
 	var errs []error
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	if a.lifecycle != nil {
-		ctx, cancel := context.WithDeadline(context.Background(), deadline)
-		defer cancel()
 		if err := a.lifecycle.Close(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("stop background work: %w", err))
+		}
+	}
+	if a.publisher != nil {
+		if err := a.publisher.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close RabbitMQ publisher: %w", err))
 		}
 	}
 	if a.mcpHTTP != nil {

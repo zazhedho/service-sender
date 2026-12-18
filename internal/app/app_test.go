@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"service-sender/internal/config"
+	"service-sender/internal/testutil/pgtest"
 )
 
 type countingListener struct {
@@ -76,6 +79,34 @@ func TestMCPDisabledLeavesDepsNil(t *testing.T) {
 	t.Cleanup(func() { _ = a.Close() })
 	if a.ModuleDeps().MCP != nil {
 		t.Fatal("MCP dependency is non-nil while MCP is disabled")
+	}
+}
+
+func TestAppStartsWithoutRabbitMQ(t *testing.T) {
+	db := pgtest.Open(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := appTestConfig()
+	cfg.RabbitMQ.URL = "amqp://localhost:1/"
+	a, err := newApp(context.Background(), cfg, deps{
+		openDB: func(config.Database, string) (*gorm.DB, *sql.DB, error) { return db, sqlDB, nil },
+	})
+	if err != nil {
+		t.Fatalf("newApp with unavailable RabbitMQ = %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if a.ModuleDeps().Publisher == nil {
+		t.Fatal("publisher dependency is nil")
+	}
+	if err := a.buildRoutes(); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	a.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("readyz status = %d, want 200", response.Code)
 	}
 }
 

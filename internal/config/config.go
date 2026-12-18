@@ -41,7 +41,14 @@ type Migrate struct {
 
 type API struct{ Key string }
 
-type RabbitMQ struct{ URL string }
+type RabbitMQ struct {
+	URL    string
+	Queues []Queue
+}
+
+type Queue struct {
+	Name, RoutingKey string
+}
 
 type Outbox struct {
 	BatchSize    int
