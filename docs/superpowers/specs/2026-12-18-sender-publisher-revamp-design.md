@@ -1,12 +1,12 @@
-# Revamp service-sender: publisher RabbitMQ dengan jejak pengiriman
+# Revamp service-sender: publisher RabbitMQ netral kanal dengan jejak pengiriman
 
 Tanggal: 2026-12-18 · Status: draft, menunggu persetujuan owner · Pelaksana: Codex
 
 ## Maksud dan alasan
 
 Owner ingin setiap project mudah dirawat dan bisa di-scale, dan bergerak ke arah microservice.
-`service-sender` dipersempit sesuai namanya: **satu-satunya pintu untuk semua pengiriman email**
-(email umum, OTP, reset password), tapi tidak lagi mengirim sendiri. Ia mencatat permintaan,
+`service-sender` dipersempit sesuai namanya: **satu-satunya pintu untuk semua pengiriman pesan**
+(sekarang email: umum, OTP, reset password; berikutnya WhatsApp), tapi tidak lagi mengirim sendiri. Ia mencatat permintaan,
 mempublish job ke RabbitMQ, dan menyajikan status. Pengiriman ke Brevo dikerjakan oleh
 `worker-sender` (project terpisah, dibangun nanti) sebagai consumer, yang meng-update status di
 DB yang sama.
@@ -17,6 +17,10 @@ Struktur dan alur kode mengikuti `starter-kit` (`cmd/api` → `internal/app`, mo
 ## Tujuan
 
 - Satu API untuk semua jenis pengiriman email: umum, OTP, dan reset password.
+- Inti (jejak, status, outbox, antrian, kontrak worker) **netral kanal**, sehingga menambah
+  WhatsApp nanti hanya berarti menambah modul kanal dan consumer, tanpa mengubah skema inti.
+- Setiap kanal punya antrian sendiri, supaya worker per kanal bisa di-scale terpisah dan kanal
+  yang lambat tidak menahan kanal lain.
 - Permintaan dicatat di Postgres (jejak pengiriman) dan dipublish ke RabbitMQ secara andal.
   RabbitMQ yang mati tidak membuat permintaan hilang atau ditolak.
 - Pemanggil langsung mendapat `202` + `job_id`, lalu bisa membaca status lewat HTTP atau MCP.
@@ -28,7 +32,9 @@ Struktur dan alur kode mengikuti `starter-kit` (`cmd/api` → `internal/app`, mo
 
 - Membangun `worker-sender`. Spec ini hanya mendefinisikan kontrak yang harus diikuti worker.
 - Membuat, menyimpan, atau memverifikasi OTP dan token reset. Itu tugas service auth pemanggil.
-- Kanal selain email (SMS, WhatsApp, push). Desain boleh memudahkannya, tapi tidak dibangun.
+- Endpoint dan pengiriman WhatsApp. Provider belum dipilih (Meta Cloud API atau gateway lokal),
+  jadi yang dibangun hanya struktur netral kanal dan kontrak pesan WhatsApp **draft**. SMS dan
+  push juga tidak dibangun.
 - Kampanye massal atau penjadwalan kirim.
 - Dashboard atau UI.
 
@@ -98,28 +104,46 @@ Mengikuti starter-kit. Nama paket dan alias mengikuti konvensinya.
 cmd/api/main.go                       flag -migrate-only, panggil internal/app
 internal/app/{app.go,server.go,migrate.go}
 internal/config/{config.go,load.go,validate.go,email.go,rabbitmq.go,mcp.go}
-internal/domain/email/{entity.go,errors.go,status.go}
+internal/domain/message/{entity.go,errors.go,status.go,channel.go}   inti netral kanal
+internal/domain/email/{entity.go,errors.go}                         validasi dan bentuk pesan email
 internal/dto/email/
+internal/services/message/{service.go,ports.go}   buat job (transaksi + outbox), baca status
 internal/services/email/{service.go,ports.go,templates.go,template_engine.go}
-internal/services/outbox/{relay.go,ports.go}
+internal/services/outbox/{relay.go,ports.go}      routing key diambil dari channel job
 internal/services/retention/{cleanup.go,ports.go}
-internal/repositories/email/          GORM: jobs, recipients-per-job, outbox
+internal/repositories/message/        GORM: messages, message_outbox
+internal/handlers/http/message/{handler.go,ports.go}   GET status
 internal/handlers/http/email/{handler.go,ports.go}
 internal/handlers/mcp/{server.go,email.go}
 internal/router/{router.go,health.go,middleware.go,modules.go}
 internal/router/module/               Deps + Lifecycle (salin dari starter-kit, tanpa authkit/storage)
+internal/router/message/{wire.go,register.go,routes_test.go}
 internal/router/email/{wire.go,register.go,routes_test.go}
 internal/infrastructure/database/     Postgres (GORM)
 internal/infrastructure/rabbitmq/     koneksi, reconnect, publisher dengan confirms
 internal/architecture/                guard yang relevan, disalin dari starter-kit
-migrations/<UTC ts>_email_create_tables.{up,down}.sql
-docs/contracts/email-job.v1.md        kontrak pesan + kontrak DB untuk worker
-docs/modules/email.md
+migrations/<UTC ts>_message_create_tables.{up,down}.sql
+docs/contracts/worker-db.md           kontrak DB untuk semua worker
+docs/contracts/message.email.v1.md    kontrak pesan email
+docs/contracts/message.whatsapp.v1.md kontrak pesan WhatsApp (draft)
+docs/modules/{message,email}.md
 ```
 
 `module.Deps` berisi `Config`, `DB`, `SQLDB`, `Publisher`, dan `Lifecycle`. Relay outbox, cleanup
 retensi, dan server MCP berjalan sebagai pekerjaan latar yang terdaftar di `Lifecycle`, supaya
 shutdown ikut alur starter-kit: drain → HTTP shutdown → close hooks → tutup RabbitMQ → tutup DB.
+
+### Pembagian inti dan kanal
+
+- **Inti `message`** memiliki tabel, status, outbox, retensi, dan endpoint status. Ia tidak tahu
+  apa-apa soal email atau WhatsApp. Service inti menerima pesan yang **sudah tervalidasi dan
+  sudah dirender** dari modul kanal, beserta `channel`, `recipient`, `type`, dan `subject`/ringkasan.
+- **Modul kanal** (`email` sekarang, `whatsapp` nanti) memiliki endpoint kirim, validasi
+  penerima, template, dan bentuk payload antrian. Modul kanal memanggil service inti lewat port
+  yang dideklarasikan di `ports.go`-nya sendiri; inti tidak meng-import modul kanal.
+- Menambah kanal = domain + service + handler + router modul baru, satu nilai di CHECK `channel`
+  (migrasi kecil), satu routing key, dan satu dokumen kontrak. Tidak ada perubahan di relay,
+  status, retensi, atau kontrak DB worker.
 
 ### API HTTP
 
@@ -130,7 +154,7 @@ POST /api/email/send            { type, to[], sender_id?, subject?, text_body?, 
                                   reply_to?, template_key?, template_data?, idempotency_key? }
 POST /api/email/otp             { to, code, expires_in_minutes, app_name?, sender_id?, idempotency_key? }
 POST /api/email/password-reset  { to, reset_url, expires_in_minutes, app_name?, sender_id?, idempotency_key? }
-GET  /api/email/jobs/:job_id    status satu job
+GET  /api/messages/:job_id      status satu job, kanal apa pun
 ```
 
 - Respons kirim: `202 Accepted` dengan `{ "jobs": [{ "job_id", "recipient", "status": "queued" }] }`.
@@ -176,15 +200,16 @@ Brevo memakai `provider_message_id` saat diminta.
 
 ### Skema DB
 
-Satu migrasi bernama `<UTC ts>_email_create_tables`:
+Satu migrasi bernama `<UTC ts>_message_create_tables`:
 
 ```sql
-CREATE TABLE email_jobs (
+CREATE TABLE messages (
   id                  uuid PRIMARY KEY,           -- job_id, UUIDv7 dibuat service
+  channel             text NOT NULL,              -- email (whatsapp ditambah saat kanalnya dibangun)
   type                text NOT NULL,              -- campaign|info|notification|otp|password_reset
-  sender_id           text NOT NULL,
-  recipient           text NOT NULL,
-  subject             text NOT NULL,
+  sender_id           text NOT NULL,              -- sender terverifikasi per kanal
+  recipient           text NOT NULL,              -- email lowercase, atau nomor E.164 untuk whatsapp
+  subject             text,                       -- email: subject; kanal tanpa subject: NULL
   template_key        text,
   idempotency_key     text,
   request_hash        bytea NOT NULL,
@@ -198,23 +223,25 @@ CREATE TABLE email_jobs (
   sent_at             timestamptz,
   failed_at           timestamptz,
   updated_at          timestamptz NOT NULL,
-  CONSTRAINT email_jobs_status_chk CHECK (status IN ('queued','published','processing','retrying','sent','failed'))
+  CONSTRAINT messages_channel_chk CHECK (channel IN ('email')),
+  CONSTRAINT messages_status_chk CHECK (status IN ('queued','published','processing','retrying','sent','failed'))
 );
-CREATE UNIQUE INDEX email_jobs_idem_uq ON email_jobs (idempotency_key, recipient) WHERE idempotency_key IS NOT NULL;
-CREATE INDEX email_jobs_status_created_at_idx ON email_jobs (status, created_at);
+CREATE UNIQUE INDEX messages_idem_uq ON messages (channel, idempotency_key, recipient) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX messages_status_created_at_idx ON messages (status, created_at);
 
-CREATE TABLE email_outbox (
-  job_id        uuid PRIMARY KEY REFERENCES email_jobs(id) ON DELETE CASCADE,
-  payload       bytea NOT NULL,                   -- pesan v1 lengkap (JSON)
+CREATE TABLE message_outbox (
+  job_id        uuid PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  routing_key   text NOT NULL,                    -- message.email.v1, nanti message.whatsapp.v1
+  payload       bytea NOT NULL,                   -- pesan lengkap (JSON) sesuai kontrak kanal
   attempts      int NOT NULL DEFAULT 0,
   next_try_at   timestamptz NOT NULL,
   created_at    timestamptz NOT NULL
 );
-CREATE INDEX email_outbox_next_try_idx ON email_outbox (next_try_at);
+CREATE INDEX message_outbox_next_try_idx ON message_outbox (next_try_at);
 ```
 
-- `email_jobs` hanya berisi **metadata**. Isi email, lampiran, kode OTP, dan link reset hanya ada
-  di `email_outbox.payload` sampai berhasil dipublish. Setelah itu **baris outbox dihapus**,
+- `messages` hanya berisi **metadata**. Isi email, lampiran, kode OTP, dan link reset hanya ada
+  di `message_outbox.payload` sampai berhasil dipublish. Setelah itu **baris outbox dihapus**,
   sehingga data sensitif tinggal di DB hanya selama RabbitMQ belum menerimanya.
 - Subject email OTP dan reset dirender dari template dan **tidak boleh** memuat kode atau link.
   Ada test yang memastikan ini.
@@ -223,7 +250,7 @@ CREATE INDEX email_outbox_next_try_idx ON email_outbox (next_try_at);
 
 - Loop di setiap instance: ambil hingga N baris dengan `next_try_at <= now()` memakai
   `FOR UPDATE SKIP LOCKED` dalam satu transaksi, publish dengan publisher confirms, lalu untuk
-  yang di-ack: set `email_jobs.status='published', published_at=now()` **hanya jika** status
+  yang di-ack: set `messages.status='published', published_at=now()` **hanya jika** status
   masih `queued`, dan hapus baris outbox. Yang gagal atau di-nack: naikkan `attempts` dan atur
   `next_try_at` dengan backoff eksponensial (batas atas 5 menit). Outbox tidak pernah menyerah
   sendiri; peringatan di log setelah 10 percobaan.
@@ -233,24 +260,33 @@ CREATE INDEX email_outbox_next_try_idx ON email_outbox (next_try_at);
 
 ### RabbitMQ
 
-- Exchange `email` (direct, durable). Routing key `email.send.v1`.
-- Queue `email.send` (durable, quorum), bound ke `email.send.v1`, dengan
-  `x-dead-letter-exchange=email.dlx`. Queue `email.send.dlq` bound ke `email.dlx`.
+- Exchange `messages` (direct, durable) dan dead-letter exchange `messages.dlx`.
+- Satu queue per kanal: `message.email` (durable, quorum) bound ke routing key
+  `message.email.v1`, dengan `x-dead-letter-exchange=messages.dlx`, dan `message.email.dlq` bound
+  ke `messages.dlx` dengan key yang sama. WhatsApp nanti mendapat `message.whatsapp`,
+  `message.whatsapp.dlq`, dan `message.whatsapp.v1` dengan pola persis sama.
 - Pesan: `delivery_mode=persistent`, `content_type=application/json`, `message_id=job_id`,
-  `type=email.send.v1`, `timestamp`.
-- Publisher mendeklarasikan topologi saat start (idempoten). Retry dengan delay adalah urusan
-  worker; publisher tidak mendefinisikan queue retry.
+  `type=<routing key>`, `timestamp`.
+- Publisher mendeklarasikan topologi untuk kanal yang aktif saat start (idempoten). Daftar kanal
+  dan routing key-nya ada di satu tempat (`domain/message/channel.go`). Retry dengan delay adalah
+  urusan worker; publisher tidak mendefinisikan queue retry.
+- Scale: tambah consumer pada queue kanal yang sibuk. Untuk email dan WhatsApp, worker bisa satu
+  project dengan dua consumer atau dua project; kontraknya sama.
 - Koneksi putus: relay berhenti mempublish dan mencoba sambung ulang dengan backoff. HTTP tetap
   menerima request, karena request masuk ke outbox. `/readyz` hanya bergantung pada DB.
 
-### Kontrak pesan v1
+### Kontrak pesan
 
-Didokumentasikan di `docs/contracts/email-job.v1.md` beserta JSON Schema-nya. Contoh:
+Setiap kanal punya dokumen kontrak dan JSON Schema sendiri. Field amplop yang sama di semua kanal:
+`schema_version`, `job_id`, `channel`, `type`, `to`, `app_name`, `created_at`. Sisanya milik kanal.
+
+**Email (`message.email.v1`)**, di `docs/contracts/message.email.v1.md`:
 
 ```json
 {
   "schema_version": 1,
   "job_id": "0193f6c2-...",
+  "channel": "email",
   "type": "otp",
   "from": { "email": "no-reply@example.com", "name": "Example" },
   "to": "user@example.com",
@@ -266,21 +302,50 @@ Didokumentasikan di `docs/contracts/email-job.v1.md` beserta JSON Schema-nya. Co
 
 Template **dirender oleh service** sebelum publish. Worker hanya mengirim apa yang ada di pesan
 dan tidak perlu tahu soal template. Perubahan yang tidak kompatibel → `schema_version` dan
-routing key baru (`email.send.v2`).
+routing key baru (`message.email.v2`).
+
+**WhatsApp (`message.whatsapp.v1`), draft.** Ditulis sekarang di
+`docs/contracts/message.whatsapp.v1.md` supaya inti terbukti cukup umum, tapi **tidak
+diimplementasikan** dan boleh berubah saat provider dipilih. Isinya mendukung dua bentuk, karena
+provider resmi (Meta) mewajibkan template yang disetujui sementara gateway lokal menerima teks
+bebas:
+
+```json
+{
+  "schema_version": 1,
+  "job_id": "0193f6c3-...",
+  "channel": "whatsapp",
+  "type": "otp",
+  "from": { "sender_id": "wa-main" },
+  "to": "+6281234567890",
+  "content": {
+    "kind": "template",
+    "template": { "name": "otp_code", "language": "id", "params": ["482913"] }
+  },
+  "app_name": "Example",
+  "created_at": "2026-12-18T10:00:00Z"
+}
+```
+
+`content.kind` bernilai `template` atau `text`; untuk `text`, isinya `{"kind":"text","body":"..."}`.
+Worker memilih bentuk yang didukung provider-nya dan menandai job `failed` dengan `last_error`
+yang jelas bila bentuknya tidak didukung.
 
 ### Kontrak DB untuk worker
 
 - `service-sender` adalah **pemilik skema dan migrasi**. Worker tidak pernah menjalankan migrasi.
-- Worker memakai role Postgres sendiri. Grant-nya ditulis di `docs/contracts/email-job.v1.md`
+- Kontrak ini berlaku untuk worker kanal apa pun dan ditulis di `docs/contracts/worker-db.md`.
+  Worker hanya meng-update job dengan `channel` miliknya.
+- Worker memakai role Postgres sendiri. Grant-nya ditulis di dokumen itu
   sebagai SQL yang dijalankan operator (role dibuat di luar migrasi karena memerlukan password):
   ```sql
-  GRANT SELECT ON email_jobs TO worker_sender;
+  GRANT SELECT ON messages TO worker_sender;
   GRANT UPDATE (status, attempts, provider_message_id, last_error,
-                processing_at, sent_at, failed_at, updated_at) ON email_jobs TO worker_sender;
+                processing_at, sent_at, failed_at, updated_at) ON messages TO worker_sender;
   ```
 - Worker meng-update dengan syarat transisi, misalnya:
   ```sql
-  UPDATE email_jobs SET status='processing', processing_at=now(), attempts=attempts+1, updated_at=now()
+  UPDATE messages SET status='processing', processing_at=now(), attempts=attempts+1, updated_at=now()
   WHERE id=$1 AND status IN ('queued','published','retrying');
   ```
   `queued` ikut diizinkan karena pesan bisa tiba sebelum relay sempat menulis `published`.
@@ -295,14 +360,15 @@ routing key baru (`email.send.v2`).
 - `send_email`: membuat job lewat service yang sama dengan HTTP, lalu mengembalikan
   `jobs[{job_id, recipient, status}]`. Deskripsi tool diubah: sukses berarti **diterima untuk
   diantrikan**, bukan terkirim.
-- `get_email_status`: input `job_id`. Mengembalikan status dari DB, dan jika
+- `get_email_status`: input `job_id`. Memakai service inti `message` dan hanya menerima job
+  `channel=email`. Mengembalikan status dari DB, dan jika
   `provider_message_id` ada dan `BREVO_API_KEY` diset, ditambah event Brevo seperti sekarang.
 - Server MCP berjalan di listener kedua (`MCP_ADDR`), didaftarkan ke `Lifecycle` agar ikut
   shutdown.
 
 ### Retensi
 
-Job retensi di service menghapus `email_jobs` yang **sudah selesai** (`status IN ('sent','failed')`)
+Job retensi di service menghapus `messages` yang **sudah selesai** (`status IN ('sent','failed')`)
 dengan `created_at < now() - EMAIL_RETENTION_DAYS` (bawaan 90), berjalan tiap jam secara batch
 (misalnya 1000 baris per iterasi). Job yang belum selesai (`queued`, `published`, `processing`,
 `retrying`) tidak pernah dihapus otomatis, sehingga permintaan yang sudah dijawab `202` tidak bisa
@@ -339,7 +405,9 @@ Semua env SMTP, OTP, RESET, JWT, Redis, dan login dihapus. `.env.example` dan RE
 
 ### Pengujian
 
-- Domain: matriks transisi status.
+- Domain: matriks transisi status; daftar kanal dan routing key konsisten dengan CHECK di migrasi.
+- Inti netral kanal: test service `message` memakai kanal palsu (fake) untuk membuktikan inti
+  tidak bergantung pada email (job, outbox dengan routing key kanal itu, status).
 - Service: fake repository dan fake publisher. Mencakup render template, satu job per penerima,
   idempotency (sama → job lama, sebagian baru → job baru hanya untuk penerima baru, beda → 409
   tanpa job dibuat), batas 25 MiB lampiran × penerima, retensi tidak menghapus job yang belum selesai, validasi `reset_url` dan `app_name`, dan
@@ -363,5 +431,6 @@ Semua env SMTP, OTP, RESET, JWT, Redis, dan login dihapus. `.env.example` dan RE
 - Cara reconnect RabbitMQ (library recovery atau loop sendiri), selama perilakunya sesuai di atas.
 - Bentuk persis respons error, mengikuti pola `gokit` response yang dipakai starter-kit.
 - Guard arsitektur mana yang disalin, selama yang disebut di Pengujian ada.
-- Urutan commit. Disarankan: (1) hapus kode auth/Redis/storage, (2) layout starter-kit dengan
-  modul email yang masih kosong, (3) DB dan outbox, (4) publisher, (5) MCP, (6) docs.
+- Urutan commit. Disarankan: (1) hapus kode auth/Redis/storage, (2) layout starter-kit,
+  (3) inti `message`: DB, outbox, status, (4) publisher, (5) modul `email`, (6) MCP, (7) docs dan
+  kontrak (termasuk draft WhatsApp).
