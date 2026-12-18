@@ -29,6 +29,7 @@ Channel modules call the `message` service directly to enqueue, so the transacti
 
 - **Repository and commits:** work on branch `refactor/sender-publisher` in this repo. Use Conventional Commits with no attribution lines. Stage files by path; never use `git add -A` or `git add .`, and never use `git stash`.
 - **Starter-kit rules apply** (folder layout, naming, aliases, constructors, comments, error mapping, lifecycle flow), **except the cross-module import ban**: do not port `TestModulesDoNotImportEachOther` or `TestCrossModuleRuleDetectsViolations`. Channel modules may import `internal/services/message`. The core `message` module must never import a channel module.
+- **"Old" or "ported from" code** means the pre-revamp version at commit `af33fb7`. Read it with `git show af33fb7:<path>`. Old files are deleted from the working tree in Tasks 1–2 and must not be kept on disk for later porting.
 - **Never read `.env`.** Use fake values in tests and throwaway shells.
 - **Module path:** keep `service-sender`, with `go 1.27` and no toolchain line. The Docker builder image is `golang:1.27-alpine`.
 - **Config:** read only through `gokit.GetEnv`. Collect parse errors with `gokit.EnvErrors()`. Placeholder secrets fail startup unless `APP_ENV=development`.
@@ -69,14 +70,14 @@ Channel modules call the `message` service directly to enqueue, so the transacti
 
 **Files:**
 - Delete: `internal/{domain,dto,interfaces,repositories,services,handlers/http}/{user,role,permission,menu,session,auth,otp,reset}` (only the subfolders that exist), plus:
-  - `middlewares/{auth,rate_limiter,ctx,password_reset_test}.go` and `middlewares/auth_test.go`
+  - `middlewares/{auth,rate_limiter,password_reset_test}.go` and `middlewares/auth_test.go` (keep `cors`, `recovery`, `request_logger`, `ctx` and `api_key` until Task 2)
   - `pkg/security`, `pkg/storage`, `pkg/filter`, `infrastructure/media`, `infrastructure/database/redis.go`
   - `pkg/config/{otp,password_reset,app_conf}.go`
   - `migrations/00000*`
   - the `utils` files that become unused
 - Modify: `internal/router/router.go` (keep only `NewRoutes` and `EmailRoutes`), `main.go`
 
-- [ ] **Step 1:** Delete the files listed above. Remove the `OTPRoutes`, `PasswordResetRoutes`, `UserRoutes`, `RoleRoutes`, `PermissionRoutes`, `MenuRoutes` and `SessionRoutes` registrations, and the Redis/DB/migration startup in `main.go`. The email HTTP route and MCP keep working synchronously for now.
+- [ ] **Step 1:** Delete the files listed above. Remove the `OTPRoutes`, `PasswordResetRoutes`, `UserRoutes`, `RoleRoutes`, `PermissionRoutes`, `MenuRoutes` and `SessionRoutes` registrations, and the Redis/DB/migration and `CONFIG_ID`/`GetAppConf` startup in `main.go`. The email HTTP route and MCP keep working synchronously for now.
 - [ ] **Step 2:** Run `go mod tidy`. Expected: minio, redis, golang-jwt and golang-migrate drop out of `go.mod`.
 - [ ] **Step 3:** Run the gate. Expected: PASS.
 - [ ] **Step 4:** Commit with `refactor: remove auth, otp, reset, redis and storage code`.
@@ -96,37 +97,42 @@ Channel modules call the `message` service directly to enqueue, so the transacti
   - `internal/testutil/{pgtest,routertest}/`
   - `internal/architecture/*_test.go`
   - `Makefile`, `.golangci.yml`
-- Delete: `main.go`, `server.go`, `server_test.go`, `internal/router/router.go` (old), `internal/router/router_mailer_test.go`, `middlewares/`, `pkg/logger`, `pkg/response`, `pkg/messages`, `utils/`, `infrastructure/`
+- Delete: `main.go`, `server.go`, `server_test.go`, `internal/router/router.go` (old), `internal/router/router_mailer_test.go`, `middlewares/`, `pkg/`, `utils/`, `infrastructure/`, and all remaining old `internal/{dto,interfaces,services,handlers}` code (email and MCP). Later tasks port from git history (see Global Constraints).
 - Modify: `Dockerfile` (build `./cmd/api`, builder `golang:1.27-alpine`)
 
-Old email and MCP code under `internal/{services,handlers}/email`, `internal/handlers/mcp`, `pkg/mailer` and `pkg/config/mcp.go` is **kept on disk** for porting in Tasks 6–8, but is no longer wired. If the architecture guards reject those packages, move them to `legacy/` (outside `internal`) and delete `legacy/` in Task 9.
+After this task the service serves only health routes. The email endpoints come back in Task 7, and the MCP tools in Task 8.
 
 **Interfaces:**
 - Produces:
-  - `module.Deps{Config config.Config; DB *gorm.DB; SQLDB *sql.DB; Publisher *rabbitmq.Publisher; MCP *mcpsdk.Server; Lifecycle *module.Lifecycle}`. `Publisher` is nil until Task 4. `MCP` is nil when `MCP_ENABLED=false`.
+  - `module.Deps{Config config.Config; DB *gorm.DB; SQLDB *sql.DB; MCP *mcpsdk.Server; Lifecycle *module.Lifecycle}`. `MCP` is nil when `MCP_ENABLED=false`. Task 4 adds `Publisher *rabbitmq.Publisher`.
   - `mcpserver.New(cfg config.MCP) (*mcpsdk.Server, http.Handler)`. The handler wraps the streamable transport with the old bearer check (exactly one `Authorization` header, `Bearer`, SHA-256 + constant-time compare), cross-origin protection, `MaxRequestBodyBytes: 15 << 20`, and a 30s request timeout.
   - In `internal/app`, when MCP is enabled: bind `cfg.MCP.Addr` synchronously (a bind error fails startup), serve with the old timeouts (`ReadHeaderTimeout 10s`, `Read/Write 35s`, `Idle 60s`), and shut it down after the HTTP drain together with the main server.
   - `module.Entry{Name string; Register func(gin.IRouter, module.Deps) error}`
   - `router.New(module.Deps) (*gin.Engine, error)`
   - `config.FromEnv() config.Config` and `(config.Config) Validate() error`
-  - Config sections: `App`, `HTTP`, `Database`, `Migrate`, `API{Key string}` (from `EMAIL_API_KEY`, at least 32 characters, and a placeholder fails outside development), `RabbitMQ{URL string}`, `Outbox{BatchSize int; PollInterval time.Duration}`, `Retention{Days int}`, `Email{...}` and `MCP{...}`. `Email` and `MCP` are filled in Task 6 and Task 8. Every env name is in spec §Konfigurasi.
+  - Config sections: `App`, `HTTP`, `Database`, `Migrate`, `API{Key string}` (from `EMAIL_API_KEY`, at least 32 characters, and a placeholder fails outside development), `RabbitMQ{URL string}`, `Outbox{BatchSize int; PollInterval time.Duration}`, `Retention{Days int}`, `Email{}` (empty here, filled in Task 6) and `MCP{Enabled bool; Addr, ServerKey string}` (Task 8 adds `BrevoAPIKey`). Every env name is in spec §Konfigurasi.
 
 - [ ] **Step 1: Write the failing tests** by porting from starter-kit:
   - `lifecycle_test.go` unchanged.
   - `config_test.go`: missing `DATABASE_URL`/`DB_*` fails `Validate`, and missing `RABBITMQ_URL` fails `Validate`.
-  - `routes_test.go`: the route table equals exactly `GET /healthcheck` and `GET /readyz`.
+  - `routes_test.go`: port starter-kit `TestRouteTable` (health routes plus every route of each entry in `modules`), so later tasks need no edit here. Port the alphabetical/unique check without the "modules is empty" fatal. In the duplicate-route test, duplicate `GET /healthcheck` instead of `/location/province`.
   - `health` test: `/readyz` returns 503 while draining and 503 when the DB ping fails.
-  - `cmd/api/main_test.go`: `-migrate-only` exits after migrating.
+  - `internal/app`: port starter-kit `TestRunMigrateOnlyDoesNotListen` with the migrate hook stubbed, so it needs no database and no `migrations/`.
   - `mcpserver`: port the old auth cases (missing, duplicated, wrong scheme and wrong key give 401; a correct key reaches the transport).
   - `app`: `TestMCPBindErrorFailsStartup` and `TestMCPDisabledLeavesDepsNil`.
 - [ ] **Step 2:** Run `go test ./internal/... ./cmd/...`. Expected: FAIL to compile.
 - [ ] **Step 3:** Port `internal/app`, `internal/router` root, `router/module`, `internal/config`, `database` and `testutil` from starter-kit.
+  - `pgtest` migrates the test database with this project's `migrations/` through `golang-migrate`, not authkit's `kit.Migrate`.
   - Delete everything about authkit, Redis, storage, location, media and remote config.
   - Replace `authkit.RequestLogger()` with `requestLogger()` in `router/middleware.go`. It uses `logus.LogContext` with method, path, status, latency and client IP, and never logs bodies or headers.
   - `router.validate` requires DB, SQLDB and Lifecycle.
   - `modules.go` holds `var modules = []module.Entry{}`.
 - [ ] **Step 4:** Port the starter-kit guards (all files in `internal/architecture`) with `modulePath = "service-sender"`.
-  - Add `handlers/mcp` to the known layers, with the same rules as `handlers/http`.
+  - Keep `knownLayers` as top-level names (`app, architecture, config, domain, dto, handlers, infrastructure, repositories, router, services, testutil`). `handlers` already covers `handlers/mcp`, and `infrastructure` covers `mcpserver`, `brevo` and `rabbitmq`.
+  - Layers and folders appear gradually across Tasks 2–6, so the guards must pass on missing or empty folders:
+    - `TestInternalLayersAreKnown` fails only on an unknown folder, never on a known layer that does not exist yet.
+    - `moduleDirEntries` and the constructor walk treat `fs.ErrNotExist` as empty.
+    - `TestMigrationsAreWellFormed` passes on a missing or empty `migrations/`; it still validates every file present.
   - Drop the cases that name authkit, storage, location or media.
   - Do not port the cross-module import guard (see Global Constraints).
   - Keep every structural test listed in starter-kit `AGENTS.md` §Hard rules.
@@ -197,10 +203,11 @@ Items without a key are always inserted.
 
 **Files:**
 - Create: `internal/infrastructure/rabbitmq/{publisher.go,topology.go,publisher_test.go,publisher_integration_test.go}`
-- Modify: `internal/app/app.go` (build the publisher, put it in `Deps`, close it after the lifecycle hooks and before the DB), `internal/config` (RabbitMQ section is already present)
+- Modify: `internal/config/{config.go,load.go,config_test.go}` (queue list), `internal/router/module/module.go` (add `Publisher *rabbitmq.Publisher` to `Deps`), `internal/app/app.go` (build the publisher, put it in `Deps`, close it after the lifecycle hooks and before the DB), `internal/config` (RabbitMQ section is already present)
 
 **Interfaces:**
 - Produces:
+  - `config.RabbitMQ{URL string; Queues []config.Queue}` with `config.Queue{Name, RoutingKey string}`. `config.FromEnv` builds `Queues` from `domainmessage.Channels` (`Queue()`, `RoutingKey()`); config may import domain, but app, module and infrastructure may not. `internal/app` converts them to `[]rabbitmq.QueueSpec`. Test: `TestRabbitMQQueuesFromChannels` gives exactly `{message.email, message.email.v1}`.
   - `rabbitmq.New(url string, queues []rabbitmq.QueueSpec) *rabbitmq.Publisher`. It never blocks and never fails. It dials in a background loop with backoff 1s→30s.
   - `type QueueSpec struct{ Queue, RoutingKey string }`
   - `(*Publisher) Publish(ctx context.Context, routingKey, messageID string, body []byte) error`
@@ -382,11 +389,11 @@ The `X-App-Name` header is not read.
 - Create:
   - `internal/handlers/mcp/message/{tools.go,ports.go,tools_test.go}`
   - `internal/handlers/mcp/email/{tools.go,ports.go,tools_test.go}`. Port the attachment decoding and its limits from the old `internal/handlers/mcp/email.go`.
-  - `internal/infrastructure/brevo/{events.go,events_test.go}`, ported from `pkg/mailer/brevo_api.go` `GetEmailStatus`. It returns `[]domainmessage.ProviderEvent`.
+  - `internal/infrastructure/brevo/{events.go,events_test.go}`, ported from `pkg/mailer/brevo_api.go` `GetEmailStatus`. It returns its own `[]brevo.Event`, because infrastructure may not import domain.
 - Modify:
-  - `internal/router/message/wire.go`: when `BREVO_API_KEY` is set, put the Brevo client in `EventSources[ChannelEmail]`. When `d.MCP != nil`, register the message tools.
+  - `internal/router/message/wire.go`: when `BREVO_API_KEY` is set, wrap the Brevo client in a small adapter (in `wire.go`) that maps `brevo.Event` to `domainmessage.ProviderEvent` and satisfies `servicemessage.EventSource`, then put it in `EventSources[ChannelEmail]`. When `d.MCP != nil`, register the message tools.
   - `internal/router/email/wire.go`: when `d.MCP != nil`, register the email tools.
-  - `internal/config/mcp.go`: add `BrevoAPIKey`, as before.
+  - `internal/config/mcp.go`: add `BrevoAPIKey` (`BREVO_API_KEY`), as in the old config.
 
 **Interfaces:**
 - Consumes: `mcpserver` and `Deps.MCP` from Task 2, `(*servicemessage.Service).Status` from Task 5, and `(*serviceemail.Service).Send`/`Senders` from Task 6.
@@ -414,7 +421,7 @@ The `X-App-Name` header is not read.
 ### Task 9: Cleanup, contracts, docs and deploy files
 
 **Files:**
-- Delete: `pkg/` (everything left), the old `internal/{interfaces,services,handlers}` email/MCP code, and `legacy/` if it was created.
+- Delete: any old file still left over from before the revamp.
 - Create:
   - `docs/contracts/worker-db.md`: ownership, grants SQL, conditional update examples and compatibility rule, from spec §Kontrak DB untuk worker
   - `docs/contracts/message.email.v1.md`, with `docs/contracts/message.email.v1.schema.json`
@@ -426,7 +433,7 @@ The `X-App-Name` header is not read.
   - `compose.yml`: new env and `ENABLE_DB` removed. Postgres and RabbitMQ stay external, as the owner provides them.
   - `.github/workflows/build.yml`: only if the build path changed
 
-- [ ] **Step 1: Write the failing test.** Add `TestPayloadMatchesJSONSchema` in `internal/domain/email`. It validates a marshalled `PayloadV1` against `docs/contracts/message.email.v1.schema.json`, using a schema library already in `go.mod` if one exists. Otherwise it asserts that the schema's `required` keys equal the struct's JSON keys.
+- [ ] **Step 1: Write the failing test.** Add `TestPayloadMatchesJSONSchema` in `internal/domain/email`. Using the standard library only (domain tests may import nothing else), it asserts that the schema's `required` keys and `properties` keys equal the JSON keys of a marshalled `PayloadV1`.
 - [ ] **Step 2:** Run it. Expected: FAIL.
 - [ ] **Step 3:** Write the docs and delete the leftovers.
   - `git grep -nE '(^|[^A-Z_])(SMTP|OTP|RESET|JWT|REDIS)_|ENABLE_DB' -- . ':!docs/superpowers'` prints nothing. `git grep` searches only tracked files, so the untracked `.env` is never read. The `[^A-Z_]` prefix keeps the new `EMAIL_RESET_URL_HOSTS` from matching.
