@@ -8,7 +8,7 @@
 - `message` is the channel-neutral core: the `messages` and `message_outbox` tables, status reads, the outbox relay and retention.
 - `email` is a channel module: send endpoints, templates, validation, the enqueue transaction, and MCP.
 
-Starter-kit forbids one module from importing another's services. So `email` writes rows that use the shared `domain/message` types through its own repository, and only `message` reads the outbox.
+Channel modules call the `message` service directly to enqueue, so the transaction, outbox and idempotency logic exists once. One shared MCP server is built in `internal/app` and passed as `module.Deps.MCP`. Each module registers its own tools on it.
 
 **Tech Stack:**
 - Go 1.27, Gin, GORM with Postgres, `golang-migrate`
@@ -23,14 +23,12 @@ Starter-kit forbids one module from importing another's services. So `email` wri
 
 ## Deviations from spec
 
-All of these come from starter-kit's cross-module guard.
-- The relay and retention live in `internal/services/message/{relay.go,retention.go}`, not in separate `outbox`/`retention` service packages.
-- The MCP transport lives at `internal/handlers/mcp/email/` and belongs to the `email` module. The email router's `wire.go` starts its listener.
 - The health routes are `/healthcheck` (existing path, kept) and `/readyz`. The spec's `/healthz` is not added.
 
 ## Global Constraints
 
 - **Repository and commits:** work on branch `refactor/sender-publisher` in this repo. Use Conventional Commits with no attribution lines. Stage files by path; never use `git add -A` or `git add .`, and never use `git stash`.
+- **Starter-kit rules apply** (folder layout, naming, aliases, constructors, comments, error mapping, lifecycle flow), **except the cross-module import ban**: do not port `TestModulesDoNotImportEachOther` or `TestCrossModuleRuleDetectsViolations`. Channel modules may import `internal/services/message`. The core `message` module must never import a channel module.
 - **Never read `.env`.** Use fake values in tests and throwaway shells.
 - **Module path:** keep `service-sender`, with `go 1.27` and no toolchain line. The Docker builder image is `golang:1.27-alpine`.
 - **Config:** read only through `gokit.GetEnv`. Collect parse errors with `gokit.EnvErrors()`. Placeholder secrets fail startup unless `APP_ENV=development`.
@@ -60,7 +58,7 @@ All of these come from starter-kit's cross-module guard.
 ## Review Focus
 
 1. **RabbitMQ is down at startup or goes down mid-run.** The app still starts. `POST` still returns `202`. Jobs stay `queued` and are published once the broker is back. Tested in Task 4 (publisher error leaves the row) and Task 3 (app starts without the broker).
-2. **Two concurrent requests use the same `idempotency_key` and recipient.** Exactly one job is created and both callers get the same `job_id`. Tested in Task 6 (repository race test).
+2. **Two concurrent requests use the same `idempotency_key` and recipient.** Exactly one job is created and both callers get the same `job_id`. Tested in Task 3 (repository race test).
 3. **The same address is written differently**, for example `"A@X.com"` and `" a@x.com "` in one `to[]`. Only one job is created. Tested in Task 6.
 4. **Shutdown while the relay is mid-batch.** The transaction either commits or rolls back as a whole. No outbox row is deleted without `published`, and none is lost. Tested in Task 4 (ctx canceled inside the publish).
 5. **A rendered OTP or reset subject contains the code or URL**, for example because `template_data` injects `Subject`. The service ignores caller-supplied `Subject`/`AppName` keys in `template_data` for `otp` and `password_reset`, and the subject never contains the code or URL. Tested in Task 6.
@@ -93,6 +91,8 @@ All of these come from starter-kit's cross-module guard.
   - `internal/router/{router.go,health.go,middleware.go,modules.go,router_test.go,routes_test.go}`
   - `internal/router/module/{module.go,lifecycle.go,lifecycle_test.go}`
   - `internal/infrastructure/database/{postgresql.go,postgresql_test.go}`
+  - `internal/infrastructure/mcpserver/{server.go,server_test.go}`, ported from the old `internal/handlers/mcp/server.go`, without tools
+  - `internal/config/{mcp.go,mcp_test.go}`, ported from `pkg/config/mcp.go`, without `Senders`
   - `internal/testutil/{pgtest,routertest}/`
   - `internal/architecture/*_test.go`
   - `Makefile`, `.golangci.yml`
@@ -103,7 +103,9 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
 
 **Interfaces:**
 - Produces:
-  - `module.Deps{Config config.Config; DB *gorm.DB; SQLDB *sql.DB; Publisher *rabbitmq.Publisher; Lifecycle *module.Lifecycle}`. `Publisher` is nil until Task 4.
+  - `module.Deps{Config config.Config; DB *gorm.DB; SQLDB *sql.DB; Publisher *rabbitmq.Publisher; MCP *mcpsdk.Server; Lifecycle *module.Lifecycle}`. `Publisher` is nil until Task 4. `MCP` is nil when `MCP_ENABLED=false`.
+  - `mcpserver.New(cfg config.MCP) (*mcpsdk.Server, http.Handler)`. The handler wraps the streamable transport with the old bearer check (exactly one `Authorization` header, `Bearer`, SHA-256 + constant-time compare), cross-origin protection, `MaxRequestBodyBytes: 15 << 20`, and a 30s request timeout.
+  - In `internal/app`, when MCP is enabled: bind `cfg.MCP.Addr` synchronously (a bind error fails startup), serve with the old timeouts (`ReadHeaderTimeout 10s`, `Read/Write 35s`, `Idle 60s`), and shut it down after the HTTP drain together with the main server.
   - `module.Entry{Name string; Register func(gin.IRouter, module.Deps) error}`
   - `router.New(module.Deps) (*gin.Engine, error)`
   - `config.FromEnv() config.Config` and `(config.Config) Validate() error`
@@ -115,6 +117,8 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
   - `routes_test.go`: the route table equals exactly `GET /healthcheck` and `GET /readyz`.
   - `health` test: `/readyz` returns 503 while draining and 503 when the DB ping fails.
   - `cmd/api/main_test.go`: `-migrate-only` exits after migrating.
+  - `mcpserver`: port the old auth cases (missing, duplicated, wrong scheme and wrong key give 401; a correct key reaches the transport).
+  - `app`: `TestMCPBindErrorFailsStartup` and `TestMCPDisabledLeavesDepsNil`.
 - [ ] **Step 2:** Run `go test ./internal/... ./cmd/...`. Expected: FAIL to compile.
 - [ ] **Step 3:** Port `internal/app`, `internal/router` root, `router/module`, `internal/config`, `database` and `testutil` from starter-kit.
   - Delete everything about authkit, Redis, storage, location, media and remote config.
@@ -124,6 +128,7 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
 - [ ] **Step 4:** Port the starter-kit guards (all files in `internal/architecture`) with `modulePath = "service-sender"`.
   - Add `handlers/mcp` to the known layers, with the same rules as `handlers/http`.
   - Drop the cases that name authkit, storage, location or media.
+  - Do not port the cross-module import guard (see Global Constraints).
   - Keep every structural test listed in starter-kit `AGENTS.md` §Hard rules.
 - [ ] **Step 5:** Run the gate and `make lint`. Expected: PASS.
 - [ ] **Step 6:** Commit with `refactor: adopt starter-kit app, config and router skeleton`.
@@ -154,6 +159,14 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
   - `Find(ctx, id string) (domainmessage.Job, error)`. A missing row returns `ErrNotFound`, and so does a malformed UUID.
   - `ProcessOutbox(ctx, limit int, now time.Time, fn func(context.Context, []domainmessage.OutboxEntry) []domainmessage.OutboxResult) (int, error)`
   - `DeleteFinishedBefore(ctx, before time.Time, limit int) (int64, error)`
+  - `Enqueue(ctx, []domainmessage.NewMessage) ([]domainmessage.Job, error)`. It returns one job per input, in order.
+
+`Enqueue` runs one transaction. For each item with an `IdempotencyKey`, it selects the existing row on `(channel, idempotency_key, recipient)` `FOR UPDATE`:
+- equal `RequestHash`: return that job and insert nothing for it
+- different hash: return `ErrIdempotencyConflict` and roll back everything
+- no row: insert the job and outbox row. On a unique violation (a concurrent insert), re-select and apply the same comparison.
+
+Items without a key are always inserted.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestCanTransition`: the full 6×6 matrix. True only for `queued→published`, `published→processing`, `processing→retrying|sent|failed` and `retrying→processing|failed`.
@@ -165,6 +178,11 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
     - `TestProcessOutboxSkipLocked`: two concurrent calls over 10 rows deliver each `JobID` to `fn` exactly once.
     - `TestProcessOutboxCtxCanceledInsideFn`: the transaction rolls back and all rows remain.
     - `TestDeleteFinishedBefore`: deletes only `sent`/`failed` rows older than `before`, at most `limit`. Old `queued`, `published`, `processing` and `retrying` rows remain.
+  - `TestEnqueueWritesJobAndOutbox`
+  - `TestEnqueueIdempotentSameHashReturnsExisting`
+  - `TestEnqueueConflictRollsBackAll`: a 2-item batch where the second conflicts leaves no new rows.
+  - `TestEnqueuePartialOverlapCreatesOnlyNew`
+  - `TestEnqueueConcurrentSameKeyOneJob`: 2 goroutines produce exactly 1 row and both get the same ID.
 - [ ] **Step 2:** Run `go test ./internal/domain/message/... ./internal/repositories/message/...` with `SERVICE_SENDER_TEST_DATABASE_URL` set. Expected: FAIL.
 - [ ] **Step 3:** Write the migration exactly as spec §Skema DB.
   - Migration name ends `_message_create_tables`.
@@ -221,8 +239,11 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
 **Interfaces:**
 - Consumes: `repositorymessage.Repository` from Task 3 and `*rabbitmq.Publisher` from Task 4, through ports.
 - Produces:
-  - In `servicemessage/ports.go`: `Repository{Find; ProcessOutbox; DeleteFinishedBefore}` (Task 3 signatures) and `Publisher{Publish(ctx, routingKey, messageID string, body []byte) error}`.
-  - `servicemessage.NewService(repo Repository, pub Publisher, opts Options) *Service`, with `Options{BatchSize int; PollInterval time.Duration; RetentionDays int; Now func() time.Time}`.
+  - In `servicemessage/ports.go`: `Repository{Find; ProcessOutbox; DeleteFinishedBefore; Enqueue}` (Task 3 signatures), `Publisher{Publish(ctx, routingKey, messageID string, body []byte) error}` and `EventSource{Events(ctx, providerMessageID string) ([]domainmessage.ProviderEvent, error)}`.
+  - `domainmessage.ProviderEvent`, with the fields of the old `mailer.BrevoEmailEvent`. Add it to `internal/domain/message/entity.go`.
+  - `(*Service) Enqueue(ctx, []domainmessage.NewMessage) ([]domainmessage.Job, error)`: delegates to the repository. Channel modules call this.
+  - `(*Service) Status(ctx, id string) (domainmessage.Job, []domainmessage.ProviderEvent, error)`: fetches events only when `ProviderMessageID != ""` and `Options.EventSources[job.Channel]` is set. A provider error is returned wrapped, and the job is still returned.
+  - `servicemessage.NewService(repo Repository, pub Publisher, opts Options) *Service`, with `Options{BatchSize int; PollInterval time.Duration; RetentionDays int; EventSources map[domainmessage.Channel]EventSource; Now func() time.Time}`. `EventSources` stays empty until Task 8.
   - `(*Service) Get(ctx, id string) (domainmessage.Job, error)`
   - `(*Service) RelayOnce(ctx) (int, error)` and `(*Service) RunRelay(ctx)`
   - `(*Service) PurgeOnce(ctx) (int64, error)` and `(*Service) RunRetention(ctx)`
@@ -235,6 +256,7 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
   - `TestRunRelayStopsOnCtx`.
   - `TestRelayLoopsImmediatelyWhenBatchFull`.
   - `TestPurgeOnceUsesRetentionDays`: `before == now - 90×24h`.
+  - `TestStatusSkipsEventsWithoutProviderID` and `TestStatusUsesChannelEventSource` (a fake source registered for a fake channel is called; email with no source returns no events).
   - Handler:
     - `TestGetMessage200` returns `job_id`, `channel`, `type`, `recipient`, `status`, `attempts`, `provider_message_id`, `last_error`, `created_at`, `published_at`, `processing_at`, `sent_at` and `failed_at`. It never returns `request_hash` or `idempotency_key`.
     - `TestGetMessage404`
@@ -249,21 +271,20 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit with `feat(message): add status endpoint, outbox relay and retention`.
 
-### Task 6: Email domain, service and enqueue repository
+### Task 6: Email domain and service
 
 **Files:**
 - Create:
   - `internal/domain/email/{entity.go,errors.go,payload.go}`
   - `internal/dto/email/{send.go}`
   - `internal/services/email/{service.go,ports.go,templates.go,template_engine.go,render.go,hash.go,service_test.go}`
-  - `internal/repositories/email/{repository.go,repository_test.go}`
   - `internal/config/{email.go,email_test.go}`
 - Port templates from the old `internal/services/email/templates.go` and `template_engine.go`.
 - Add the `otp` and `password_reset` templates, porting the copy from `pkg/mailer/brevo_sender.go` `buildOTPMessage` and `buildPasswordResetMessage`.
 - The keys are `campaign_default`, `info_default`, `notification_default`, `otp` and `password_reset`.
 
 **Interfaces:**
-- Consumes: the `domainmessage` types from Task 3.
+- Consumes: the `domainmessage` types from Task 3 and `(*servicemessage.Service).Enqueue` from Task 5, through a port.
 - Produces:
   - `domainemail.Sender{ID, Email, Name string}`
   - `domainemail.PayloadV1`, with JSON exactly as spec §Kontrak pesan: `schema_version`, `job_id`, `channel`, `type`, `from{email,name}`, `to`, `reply_to`, `subject`, `text_body`, `html_body`, `attachments[{name,content_base64}]`, `app_name`, `created_at`.
@@ -277,13 +298,12 @@ Old email and MCP code under `internal/{services,handlers}/email`, `internal/han
     - the secret is at least 32 characters
     - `DefaultSenderID` is in Senders
     - placeholder values fail outside development
-  - `serviceemail.Repository{ Enqueue(ctx, []domainmessage.NewMessage) ([]domainmessage.Job, error); Find(ctx, id string) (domainmessage.Job, error) }`
-  - `serviceemail.NewService(repo Repository, opts Options) *Service`, with `Options{Senders []domainemail.Sender; DefaultSenderID, AppName string; HashKey []byte; ResetURLHosts []string; AllowHTTPResetURL bool; NewID func() string; Now func() time.Time}`.
+  - `serviceemail.Enqueuer{ Enqueue(ctx, []domainmessage.NewMessage) ([]domainmessage.Job, error) }` in `ports.go`, satisfied by `*servicemessage.Service`.
+  - `serviceemail.NewService(enq Enqueuer, opts Options) *Service`, with `Options{Senders []domainemail.Sender; DefaultSenderID, AppName string; HashKey []byte; ResetURLHosts []string; AllowHTTPResetURL bool; NewID func() string; Now func() time.Time}`.
   - `(*Service) Send(ctx, dtoemail.SendRequest) ([]domainmessage.Job, error)`
   - `(*Service) SendOTP(ctx, dtoemail.OTPRequest) ([]domainmessage.Job, error)`
   - `(*Service) SendPasswordReset(ctx, dtoemail.PasswordResetRequest) ([]domainmessage.Job, error)`
   - `(*Service) Senders() []domainemail.Sender`
-  - `repositoryemail.NewRepository(db *gorm.DB) *Repository`
 
 Service flow for every Send*:
 1. Normalize recipients: trim, lowercase, dedupe in order. Return `ErrNoRecipients` if none remain and `ErrTooManyRecipients` above 50.
@@ -295,11 +315,6 @@ Service flow for every Send*:
 `request_hash` is HMAC-SHA256 with `HashKey` over a canonical JSON of the payload, excluding `job_id` and `created_at`. Attachments are represented by name plus the SHA-256 of their content.
 
 For `otp` and `password_reset`, `template_data` keys `Subject` and `AppName` coming from the caller are dropped. `reset_url` must parse, use `https` (or `http` only when `AllowHTTPResetURL`), and match `ResetURLHosts` when that list is set.
-
-Repository `Enqueue` runs one transaction. For each item with an `IdempotencyKey`, it selects the existing row on `(channel, idempotency_key, recipient)` `FOR UPDATE`:
-- equal hash: return that job and insert nothing for it
-- different hash: return `ErrIdempotencyConflict` and roll back everything
-- no row: insert the job and outbox row. On a unique violation (a concurrent insert), re-select and apply the same comparison.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestSendOneJobPerRecipientDeduped`: `["A@X.com"," a@x.com ","b@x.com"]` gives 2 jobs.
@@ -317,12 +332,7 @@ Repository `Enqueue` runs one transaction. For each item with an `IdempotencyKey
   - `TestPayloadV1JSONShape`: the marshalled keys equal the spec list exactly.
   - `TestRequestHashKeyedAndStable`: same input gives the same hash, a different key gives a different hash, and a different code gives a different hash.
   - `TestJobNeverHoldsBodyOrCode`: the Job fields contain neither the code nor the body.
-  - Repository (pgtest):
-    - `TestEnqueueWritesJobAndOutbox`
-    - `TestEnqueueIdempotentSameHashReturnsExisting`
-    - `TestEnqueueConflictRollsBackAll`: a 2-recipient request where the second conflicts leaves no new rows.
-    - `TestEnqueuePartialOverlapCreatesOnlyNew`
-    - `TestEnqueueConcurrentSameKeyOneJob`: 2 goroutines produce exactly 1 row and both get the same ID.
+  - `TestSendPassesOneBatchToEnqueuer`: a fake `Enqueuer` receives all recipients in one call, each with `Channel=email`, `Status=queued` and `RoutingKey=message.email.v1`.
   - Config: `TestEmailConfigValidation`.
 - [ ] **Step 2:** Run the tests. Expected: FAIL.
 - [ ] **Step 3:** Implement as above.
@@ -366,37 +376,41 @@ The `X-App-Name` header is not read.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
 - [ ] **Step 5:** Commit with `feat(email): add send, otp and password-reset endpoints`.
 
-### Task 8: MCP on the email module
+### Task 8: MCP tools for message and email
 
 **Files:**
 - Create:
-  - `internal/handlers/mcp/email/{server.go,tools.go,ports.go,server_test.go}`, ported from the old `internal/handlers/mcp/*`
-  - `internal/infrastructure/brevo/{events.go,events_test.go}`, ported from `pkg/mailer/brevo_api.go` `GetEmailStatus` and `BrevoEmailEvent`
-  - `internal/config/{mcp.go,mcp_test.go}`, ported from `pkg/config/mcp.go`. `Senders` moves to `config.Email`.
+  - `internal/handlers/mcp/message/{tools.go,ports.go,tools_test.go}`
+  - `internal/handlers/mcp/email/{tools.go,ports.go,tools_test.go}`. Port the attachment decoding and its limits from the old `internal/handlers/mcp/email.go`.
+  - `internal/infrastructure/brevo/{events.go,events_test.go}`, ported from `pkg/mailer/brevo_api.go` `GetEmailStatus`. It returns `[]domainmessage.ProviderEvent`.
 - Modify:
-  - `internal/router/email/wire.go`: when `MCP.Enabled`, bind `MCP.Addr` synchronously (a bind error fails startup), serve in a goroutine, and call `Shutdown` in `Lifecycle.OnClose`. Use the same timeouts as the old `main.go`.
-  - `internal/services/email`: add `EventSource` and `Status`.
+  - `internal/router/message/wire.go`: when `BREVO_API_KEY` is set, put the Brevo client in `EventSources[ChannelEmail]`. When `d.MCP != nil`, register the message tools.
+  - `internal/router/email/wire.go`: when `d.MCP != nil`, register the email tools.
+  - `internal/config/mcp.go`: add `BrevoAPIKey`, as before.
 
 **Interfaces:**
+- Consumes: `mcpserver` and `Deps.MCP` from Task 2, `(*servicemessage.Service).Status` from Task 5, and `(*serviceemail.Service).Send`/`Senders` from Task 6.
 - Produces:
-  - `serviceemail.EventSource{ Events(ctx, providerMessageID string) ([]domainemail.ProviderEvent, error) }`. It is nil when `BREVO_API_KEY` is empty.
-  - `domainemail.ProviderEvent`, with the fields of the old `BrevoEmailEvent`.
-  - `(*Service) Status(ctx, jobID string) (domainmessage.Job, []domainemail.ProviderEvent, error)`. It returns `domainmessage.ErrNotFound` for a missing job or a `channel != email` job, and fetches events only when `ProviderMessageID != ""` and an EventSource is set.
+  - `mcpmessage.Register(server *mcpsdk.Server, svc Service)`
+  - `mcpemail.Register(server *mcpsdk.Server, svc Service)`
 - Tools:
-  - `list_email_senders`: unchanged.
-  - `send_email`: same input plus attachments. It calls `Service.Send` and returns `jobs[{job_id,recipient,status}]`. The description says success means accepted and queued, not delivered.
-  - `get_email_status`: input `job_id`. It returns the job fields as in Task 5 plus `events`.
+  - `get_message_status` (message): input `job_id`. It returns the job fields as in Task 5 plus `events`. Any channel is accepted.
+  - `list_email_senders` (email): unchanged.
+  - `send_email` (email): same input plus attachments. It calls `Service.Send` and returns `jobs[{job_id,recipient,status}]`. The description says success means accepted and queued, not delivered.
+  - The tool `get_email_status` no longer exists.
 
-- [ ] **Step 1: Write the failing tests.** Port the old `server_test.go` auth cases (missing, extra and wrong bearer give 401) and the attachment decode limits. Add:
+- [ ] **Step 1: Write the failing tests.**
   - `TestSendEmailToolReturnsJobs`
-  - `TestGetEmailStatusWithoutProviderIDSkipsBrevo`
-  - `TestGetEmailStatusIncludesEvents`
-  - `TestMCPBindErrorFailsStartup`
+  - `TestSendEmailToolAttachmentLimits`: ported from the old tests.
+  - `TestGetMessageStatusWithoutProviderIDSkipsEvents`
+  - `TestGetMessageStatusIncludesEvents`
+  - `TestGetMessageStatusNotFound`
+  - `TestToolsNotRegisteredWhenMCPDisabled`
+  - `TestBrevoEventsRequest`: an httptest server asserts the path, query (`messageId`) and `api-key` header.
 - [ ] **Step 2:** Run the tests. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the tests. Expected: PASS.
-- [ ] **Step 5:** Commit with `feat(email): serve MCP tools over queued sending`.
-
+- [ ] **Step 5:** Commit with `feat(mcp): register message and email tools on the shared server`.
 ### Task 9: Cleanup, contracts, docs and deploy files
 
 **Files:**

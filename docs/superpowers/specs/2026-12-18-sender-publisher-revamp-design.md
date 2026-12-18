@@ -12,7 +12,9 @@ mempublish job ke RabbitMQ, dan menyajikan status. Pengiriman ke Brevo dikerjaka
 DB yang sama.
 
 Struktur dan alur kode mengikuti `starter-kit` (`cmd/api` → `internal/app`, modul berlapis,
-`wire.go`/`register.go`), **tanpa** authkit dan tanpa fitur auth.
+`wire.go`/`register.go`), **tanpa** authkit dan tanpa fitur auth. Aturan struktur folder, konvensi
+kode, dan alur starter-kit dipakai seragam, **kecuali** larangan import antar-modul: modul kanal
+boleh memanggil service modul `message` secara langsung.
 
 ## Tujuan
 
@@ -107,14 +109,17 @@ internal/config/{config.go,load.go,validate.go,email.go,rabbitmq.go,mcp.go}
 internal/domain/message/{entity.go,errors.go,status.go,channel.go}   inti netral kanal
 internal/domain/email/{entity.go,errors.go}                         validasi dan bentuk pesan email
 internal/dto/email/
-internal/services/message/{service.go,ports.go}   buat job (transaksi + outbox), baca status
+internal/services/message/{service.go,ports.go,relay.go,retention.go}   enqueue (transaksi +
+                                      outbox + idempotency), baca status, relay, retensi
 internal/services/email/{service.go,ports.go,templates.go,template_engine.go}
-internal/services/outbox/{relay.go,ports.go}      routing key diambil dari channel job
-internal/services/retention/{cleanup.go,ports.go}
 internal/repositories/message/        GORM: messages, message_outbox
 internal/handlers/http/message/{handler.go,ports.go}   GET status
 internal/handlers/http/email/{handler.go,ports.go}
-internal/handlers/mcp/{server.go,email.go}
+internal/handlers/http/shared/apikey.go
+internal/handlers/mcp/message/        tool get_message_status
+internal/handlers/mcp/email/          tool list_email_senders, send_email
+internal/infrastructure/mcpserver/    satu server MCP bersama: listener, bearer auth, batas
+internal/infrastructure/brevo/        baca event Brevo
 internal/router/{router.go,health.go,middleware.go,modules.go}
 internal/router/module/               Deps + Lifecycle (salin dari starter-kit, tanpa authkit/storage)
 internal/router/message/{wire.go,register.go,routes_test.go}
@@ -129,18 +134,21 @@ docs/contracts/message.whatsapp.v1.md kontrak pesan WhatsApp (draft)
 docs/modules/{message,email}.md
 ```
 
-`module.Deps` berisi `Config`, `DB`, `SQLDB`, `Publisher`, dan `Lifecycle`. Relay outbox, cleanup
-retensi, dan server MCP berjalan sebagai pekerjaan latar yang terdaftar di `Lifecycle`, supaya
+`module.Deps` berisi `Config`, `DB`, `SQLDB`, `Publisher`, `MCP` (nil bila MCP mati), dan
+`Lifecycle`. Relay outbox, cleanup retensi, dan server MCP berjalan sebagai pekerjaan latar yang
+terdaftar di `Lifecycle`, supaya
 shutdown ikut alur starter-kit: drain → HTTP shutdown → close hooks → tutup RabbitMQ → tutup DB.
 
 ### Pembagian inti dan kanal
 
-- **Inti `message`** memiliki tabel, status, outbox, retensi, dan endpoint status. Ia tidak tahu
-  apa-apa soal email atau WhatsApp. Service inti menerima pesan yang **sudah tervalidasi dan
-  sudah dirender** dari modul kanal, beserta `channel`, `recipient`, `type`, dan `subject`/ringkasan.
+- **Inti `message`** memiliki tabel, status, outbox (termasuk enqueue dalam satu transaksi dan
+  idempotency), relay, retensi, endpoint status, dan tool MCP status. Ia tidak tahu apa-apa soal
+  email atau WhatsApp. Service inti menerima pesan yang **sudah tervalidasi dan sudah dirender**
+  dari modul kanal, beserta `channel`, `recipient`, `type`, dan `subject`/ringkasan.
 - **Modul kanal** (`email` sekarang, `whatsapp` nanti) memiliki endpoint kirim, validasi
-  penerima, template, dan bentuk payload antrian. Modul kanal memanggil service inti lewat port
-  yang dideklarasikan di `ports.go`-nya sendiri; inti tidak meng-import modul kanal.
+  penerima, template, bentuk payload antrian, dan tool MCP kirimnya. Modul kanal memanggil
+  service inti secara langsung lewat port di `ports.go`-nya sendiri (diisi `*servicemessage.Service`
+  di `wire.go`); inti tidak meng-import modul kanal.
 - Menambah kanal = domain + service + handler + router modul baru, satu nilai di CHECK `channel`
   (migrasi kecil), satu routing key, dan satu dokumen kontrak. Tidak ada perubahan di relay,
   status, retensi, atau kontrak DB worker.
@@ -356,15 +364,21 @@ yang jelas bila bentuknya tidak didukung.
 
 ### MCP
 
-- `list_email_senders`: tetap.
-- `send_email`: membuat job lewat service yang sama dengan HTTP, lalu mengembalikan
-  `jobs[{job_id, recipient, status}]`. Deskripsi tool diubah: sukses berarti **diterima untuk
-  diantrikan**, bukan terkirim.
-- `get_email_status`: input `job_id`. Memakai service inti `message` dan hanya menerima job
-  `channel=email`. Mengembalikan status dari DB, dan jika
-  `provider_message_id` ada dan `BREVO_API_KEY` diset, ditambah event Brevo seperti sekarang.
-- Server MCP berjalan di listener kedua (`MCP_ADDR`), didaftarkan ke `Lifecycle` agar ikut
-  shutdown.
+**Satu server MCP bersama, tool didaftarkan per modul.** `internal/app` membuat server MCP
+(`internal/infrastructure/mcpserver`) di listener kedua (`MCP_ADDR`). Auth bearer, cross-origin
+protection, batas body, dan timeout sama seperti sekarang. Server dimasukkan ke `module.Deps.MCP`
+dan ditutup lewat `Lifecycle`. Setiap modul mendaftarkan tool-nya di `wire.go`, dengan handler di
+`internal/handlers/mcp/<modul>/`. Bila `MCP_ENABLED=false`, `Deps.MCP` nil dan modul melewati
+pendaftaran tool. Agent cukup terhubung ke satu server, dan kanal baru hanya menambah tool.
+
+- `message` → `get_message_status`: input `job_id`, kanal apa pun. Mengembalikan status dari DB.
+  Jika `provider_message_id` ada dan kanal job punya sumber event (email: Brevo, bila
+  `BREVO_API_KEY` diset), ditambah event provider. Menggantikan `get_email_status` (belum ada
+  pemakai).
+- `email` → `list_email_senders` (tetap) dan `send_email`: membuat job lewat service yang sama
+  dengan HTTP, lalu mengembalikan `jobs[{job_id, recipient, status}]`. Deskripsi tool diubah:
+  sukses berarti **diterima untuk diantrikan**, bukan terkirim.
+- `whatsapp` nanti → `list_whatsapp_senders` dan `send_whatsapp`.
 
 ### Retensi
 
@@ -420,8 +434,9 @@ Semua env SMTP, OTP, RESET, JWT, Redis, dan login dihapus. `.env.example` dan RE
 - Publisher: test integrasi RabbitMQ (aktif bila `SERVICE_SENDER_TEST_RABBITMQ_URL` diset) untuk
   topologi, confirms, dan sambung ulang.
 - MCP: test yang ada diadaptasi ke perilaku baru.
-- Guard arsitektur dari starter-kit yang relevan (arah import, bentuk modul router, domain punya
-  `entity.go`/`errors.go`, service dan handler punya test).
+- Guard arsitektur dari starter-kit yang relevan (arah import antar-layer, alias, bentuk modul
+  router, domain punya `entity.go`/`errors.go`, service dan handler punya test). Guard larangan
+  import antar-modul **tidak** dipakai.
 - Gate: `go build ./... && go vet ./... && go test -race -count=1 ./...`, `gofmt -l .` kosong,
   dan linter jika `.golangci.yml` dibawa dari starter-kit.
 
