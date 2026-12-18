@@ -46,7 +46,7 @@ linters:
     rules:
       - linters:
           - revive
-        text: "should have comment or be unexported"
+        text: "should have comment"
       - linters:
           - misspell
         text: "`thn` is a misspelling of `then`"
