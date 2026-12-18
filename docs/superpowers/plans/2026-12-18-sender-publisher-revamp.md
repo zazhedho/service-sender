@@ -77,6 +77,7 @@ Channel modules call the `message` service directly to enqueue, so the transacti
   - `migrations/00000*`
   - the `utils` files that become unused
 - Modify: `internal/router/router.go` (keep only `NewRoutes` and `EmailRoutes`), `main.go`
+- Modify: `internal/router/router_mailer_test.go` (remove the password-reset route test; keep the email route test)
 
 - [ ] **Step 1:** Delete the files listed above. Remove the `OTPRoutes`, `PasswordResetRoutes`, `UserRoutes`, `RoleRoutes`, `PermissionRoutes`, `MenuRoutes` and `SessionRoutes` registrations, and the Redis/DB/migration and `CONFIG_ID`/`GetAppConf` startup in `main.go`. The email HTTP route and MCP keep working synchronously for now.
 - [ ] **Step 2:** Run `go mod tidy`. Expected: minio, redis, golang-jwt and golang-migrate drop out of `go.mod`.
