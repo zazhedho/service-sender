@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -28,11 +29,12 @@ type Publisher struct {
 	done   chan struct{}
 	close  sync.Once
 
-	publishMu sync.Mutex
-	stateMu   sync.RWMutex
-	conn      *amqp.Connection
-	channel   *amqp.Channel
-	returns   chan amqp.Return
+	publishMu   sync.Mutex
+	stateMu     sync.RWMutex
+	conn        *amqp.Connection
+	channel     *amqp.Channel
+	returns     chan amqp.Return
+	networkConn net.Conn
 }
 
 func New(url string, queues []QueueSpec) *Publisher {
@@ -51,12 +53,27 @@ func (p *Publisher) Publish(ctx context.Context, routingKey, messageID string, b
 		return err
 	}
 	p.stateMu.RLock()
-	conn, channel, returns := p.conn, p.channel, p.returns
+	conn, channel, returns, networkConn := p.conn, p.channel, p.returns, p.networkConn
 	p.stateMu.RUnlock()
-	if conn == nil || channel == nil || conn.IsClosed() || channel.IsClosed() {
+	if conn == nil || channel == nil || networkConn == nil || conn.IsClosed() || channel.IsClosed() {
 		return ErrUnavailable
 	}
 	drainReturns(returns)
+	// Context cancellation alone does not interrupt a blocked AMQP socket write.
+	interrupt := make(chan struct{})
+	interruptDone := make(chan struct{})
+	go func() {
+		defer close(interruptDone)
+		select {
+		case <-ctx.Done():
+			_ = networkConn.SetDeadline(time.Now())
+		case <-interrupt:
+		}
+	}()
+	defer func() {
+		close(interrupt)
+		<-interruptDone
+	}()
 	confirmation, err := channel.PublishWithDeferredConfirmWithContext(ctx, "messages", routingKey, true, false, amqp.Publishing{
 		DeliveryMode: amqp.Persistent,
 		ContentType:  "application/json",
@@ -123,9 +140,9 @@ func (p *Publisher) run() {
 	defer close(p.done)
 	backoff := time.Second
 	for {
-		conn, channel, returns, connectionClosed, channelClosed, err := p.connect()
+		conn, channel, returns, networkConn, connectionClosed, channelClosed, err := p.connect()
 		if err == nil {
-			p.setConnection(conn, channel, returns)
+			p.setConnection(conn, channel, returns, networkConn)
 			backoff = time.Second
 			select {
 			case <-p.stop:
@@ -151,43 +168,51 @@ func (p *Publisher) run() {
 	}
 }
 
-func (p *Publisher) connect() (*amqp.Connection, *amqp.Channel, chan amqp.Return, chan *amqp.Error, chan *amqp.Error, error) {
-	conn, err := amqp.DialConfig(p.url, amqp.Config{Dial: amqp.DefaultDial(5 * time.Second)})
+func (p *Publisher) connect() (*amqp.Connection, *amqp.Channel, chan amqp.Return, net.Conn, chan *amqp.Error, chan *amqp.Error, error) {
+	dial := amqp.DefaultDial(5 * time.Second)
+	var networkConn net.Conn
+	conn, err := amqp.DialConfig(p.url, amqp.Config{Dial: func(network, address string) (net.Conn, error) {
+		connected, err := dial(network, address)
+		if err == nil {
+			networkConn = connected
+		}
+		return connected, err
+	}})
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	connectionClosed := conn.NotifyClose(make(chan *amqp.Error, 1))
 	channel, err := conn.Channel()
 	if err != nil {
 		_ = conn.Close()
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	channelClosed := channel.NotifyClose(make(chan *amqp.Error, 1))
 	if err := declareTopology(channel, p.queues); err != nil {
 		_ = channel.Close()
 		_ = conn.Close()
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	if err := channel.Confirm(false); err != nil {
 		_ = channel.Close()
 		_ = conn.Close()
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, err
 	}
 	returns := channel.NotifyReturn(make(chan amqp.Return, 1))
-	return conn, channel, returns, connectionClosed, channelClosed, nil
+	return conn, channel, returns, networkConn, connectionClosed, channelClosed, nil
 }
 
-func (p *Publisher) setConnection(conn *amqp.Connection, channel *amqp.Channel, returns chan amqp.Return) {
+func (p *Publisher) setConnection(conn *amqp.Connection, channel *amqp.Channel, returns chan amqp.Return, networkConn net.Conn) {
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
-	p.conn, p.channel, p.returns = conn, channel, returns
+	p.conn, p.channel, p.returns, p.networkConn = conn, channel, returns, networkConn
 }
 
 func (p *Publisher) clearConnection(conn *amqp.Connection) {
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
 	if p.conn == conn {
-		p.conn, p.channel, p.returns = nil, nil, nil
+		p.conn, p.channel, p.returns, p.networkConn = nil, nil, nil, nil
 	}
 }
 

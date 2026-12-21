@@ -27,7 +27,7 @@ func TestEmailConfigValidation(t *testing.T) {
 			cfg.Email = Email{
 				IdempotencySecret: strings.Repeat("s", 32),
 				Senders:           []domainemail.Sender{{ID: "main", Email: "no-reply@example.com", Name: "Example"}},
-				DefaultSenderID:   "main", AppName: "Example",
+				DefaultSenderID:   "main", AppName: "Example", ResetURLHosts: []string{"app.example.com"},
 			}
 			tc.edit(&cfg)
 			err := cfg.Validate()
@@ -65,6 +65,22 @@ func TestPlaceholderSecretsAllowedOnlyInDevelopment(t *testing.T) {
 	}
 	if err := development.Validate(); err != nil {
 		t.Fatalf("development Validate = %v, want nil", err)
+	}
+}
+
+func TestResetURLHostsRequiredOutsideDevelopment(t *testing.T) {
+	cfg := validConfig()
+	cfg.Email = Email{
+		IdempotencySecret: strings.Repeat("s", 32),
+		Senders:           []domainemail.Sender{{ID: "main", Email: "no-reply@example.com", Name: "Example"}},
+		DefaultSenderID:   "main", AppName: "Example",
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "EMAIL_RESET_URL_HOSTS") {
+		t.Fatalf("production config without reset hosts = %v, want EMAIL_RESET_URL_HOSTS error", err)
+	}
+	cfg.App.Env = "development"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("development config without reset hosts = %v, want nil", err)
 	}
 }
 

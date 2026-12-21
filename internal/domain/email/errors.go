@@ -6,6 +6,7 @@ var (
 	ErrSubjectRequired     = errors.New("subject is required")
 	ErrBodyRequired        = errors.New("email body is required")
 	ErrTemplateNotFound    = errors.New("email template not found")
+	ErrDedicatedTemplate   = errors.New("OTP and password-reset templates require their dedicated endpoint")
 	ErrUnknownSender       = errors.New("email sender is unknown")
 	ErrTooManyRecipients   = errors.New("too many email recipients")
 	ErrAttachmentsTooLarge = errors.New("email attachments are too large")

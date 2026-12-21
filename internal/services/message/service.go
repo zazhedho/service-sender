@@ -9,11 +9,12 @@ import (
 )
 
 type Options struct {
-	BatchSize     int
-	PollInterval  time.Duration
-	RetentionDays int
-	EventSources  map[domainmessage.Channel]EventSource
-	Now           func() time.Time
+	BatchSize      int
+	PollInterval   time.Duration
+	PublishTimeout time.Duration
+	RetentionDays  int
+	EventSources   map[domainmessage.Channel]EventSource
+	Now            func() time.Time
 }
 
 type Service struct {
@@ -25,6 +26,9 @@ type Service struct {
 func NewService(repo Repository, publisher Publisher, options Options) *Service {
 	if options.Now == nil {
 		options.Now = time.Now
+	}
+	if options.PublishTimeout <= 0 {
+		options.PublishTimeout = 10 * time.Second
 	}
 	return &Service{repo: repo, publisher: publisher, options: options}
 }

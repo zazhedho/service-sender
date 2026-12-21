@@ -1,13 +1,13 @@
 # Worker database contract
 
-`service-sender` owns the `messages` schema and all migrations. Workers never run migrations and must use a separate PostgreSQL role. The service creates jobs and owns `sender_id`, `recipient`, `subject`, `template_key`, `idempotency_key`, `request_hash`, and the timestamps written at enqueue time.
+`service-sender` owns the `messages` schema and all migrations. The VPS deployment runs service-sender and worker-sender with the same PostgreSQL user, `service_sender`; workers never run migrations and must follow the conditional updates below. The service creates jobs and owns `sender_id`, `recipient`, `subject`, `template_key`, `idempotency_key`, `request_hash`, and the timestamps written at enqueue time.
 
 ## Grants
 
-Create the `worker_sender` role and set its password through the deployment's secret manager. Run these grants as the schema owner after the `messages` table exists:
+Run these grants as the schema owner after the `messages` table exists:
 
 ```sql
-GRANT SELECT ON messages TO worker_sender;
+GRANT SELECT ON messages TO service_sender;
 GRANT UPDATE (
   status,
   attempts,
@@ -17,7 +17,7 @@ GRANT UPDATE (
   sent_at,
   failed_at,
   updated_at
-) ON messages TO worker_sender;
+) ON messages TO service_sender;
 ```
 
 The grants allow workers to read metadata and update delivery state. Workers must not change message content, recipient, channel, sender, idempotency data, or enqueue timestamps. Email body, attachments, OTP codes, and reset URLs are not stored in `messages`.
@@ -38,7 +38,7 @@ WHERE id = $1
 RETURNING id, type, sender_id, recipient, subject, status, attempts;
 ```
 
-`queued` is allowed because RabbitMQ can deliver a message before the relay commits `published`. A worker sets `sent` only after provider acceptance:
+`queued` is allowed because RabbitMQ can deliver a message before the relay commits `published`. The transition matrix is `queued -> published|processing`, `published -> processing`, `processing -> retrying|sent|failed`, and `retrying -> processing|failed`. A worker sets `sent` only after provider acceptance:
 
 ```sql
 UPDATE messages
@@ -55,7 +55,7 @@ RETURNING id;
 
 For a temporary provider failure, transition `processing` to `retrying`; for a permanent failure, transition it to `failed` and set `failed_at`. `last_error` must be at most 1000 characters and must not contain email content, attachments, OTP codes, reset URLs, or credentials.
 
-Use `RETURNING` or the affected-row count to detect a lost race. A job already in `sent` or `failed` is terminal: acknowledge the duplicate RabbitMQ delivery and do not send it again. Workers must use `job_id` as their idempotency key because publishing is at least once.
+Use `RETURNING` or the affected-row count to detect a lost race. If a claim updates zero rows, read the current status. A job already in `sent` or `failed` is terminal: acknowledge the duplicate RabbitMQ delivery and do not send it again. If the job is non-terminal, reject it without requeue so RabbitMQ routes it to the DLQ; leave the job row unchanged and visible for operator handling. This includes `processing`, which can remain after a worker crash. Workers must use `job_id` as their idempotency key because publishing is at least once.
 
 ## Compatibility
 

@@ -6,6 +6,7 @@ func TestCanTransition(t *testing.T) {
 	statuses := []Status{StatusQueued, StatusPublished, StatusProcessing, StatusRetrying, StatusSent, StatusFailed}
 	want := map[[2]Status]bool{
 		{StatusQueued, StatusPublished}:     true,
+		{StatusQueued, StatusProcessing}:    true,
 		{StatusPublished, StatusProcessing}: true,
 		{StatusProcessing, StatusRetrying}:  true,
 		{StatusProcessing, StatusSent}:      true,

@@ -102,7 +102,7 @@ func emailErrorResponse(err error) (int, string) {
 		errors.Is(err, domainemail.ErrInvalidResetURL), errors.Is(err, domainemail.ErrInvalidAppName),
 		errors.Is(err, domainemail.ErrNoRecipients), errors.Is(err, domainemail.ErrInvalidEmail),
 		errors.Is(err, domainemail.ErrInvalidContent), errors.Is(err, domainemail.ErrInvalidType),
-		errors.Is(err, domainemail.ErrIDGeneration):
+		errors.Is(err, domainemail.ErrDedicatedTemplate):
 		return http.StatusBadRequest, err.Error()
 	default:
 		return http.StatusInternalServerError, gokit.MsgSomethingWrong

@@ -32,7 +32,8 @@ func wire(d module.Deps) (*wired, error) {
 	}
 	svc := servicemessage.NewService(repo, d.Publisher, servicemessage.Options{
 		BatchSize: d.Config.Outbox.BatchSize, PollInterval: d.Config.Outbox.PollInterval,
-		RetentionDays: d.Config.Retention.Days, EventSources: eventSources,
+		PublishTimeout: d.Config.Outbox.PublishTimeout,
+		RetentionDays:  d.Config.Retention.Days, EventSources: eventSources,
 	})
 	if d.MCP != nil {
 		mcpmessage.Register(d.MCP, svc)

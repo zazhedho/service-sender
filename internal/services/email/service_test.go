@@ -105,6 +105,53 @@ func TestSendUsesDefaultSender(t *testing.T) {
 	}
 }
 
+func TestSendTextOnlyKeepsCallerContentWithoutHTMLTemplate(t *testing.T) {
+	enq := &enqueuerStub{}
+	_, err := testService(enq).Send(context.Background(), dtoemail.SendRequest{
+		Type: "info", To: []string{"person@example.com"}, Subject: "Notice", TextBody: "Caller content",
+	})
+	if err != nil || len(enq.items) != 1 {
+		t.Fatalf("Send = %v, items = %d", err, len(enq.items))
+	}
+	var payload domainemail.PayloadV1
+	if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.TextBody != "Caller content" || payload.HTMLBody != "" {
+		t.Fatalf("payload body = text %q, html %q", payload.TextBody, payload.HTMLBody)
+	}
+}
+
+func TestSendHTMLOnlyKeepsCallerContentWithoutTextTemplate(t *testing.T) {
+	enq := &enqueuerStub{}
+	_, err := testService(enq).Send(context.Background(), dtoemail.SendRequest{
+		Type: "info", To: []string{"person@example.com"}, Subject: "Notice", HTMLBody: "<p>Caller content</p>",
+	})
+	if err != nil || len(enq.items) != 1 {
+		t.Fatalf("Send = %v, items = %d", err, len(enq.items))
+	}
+	var payload domainemail.PayloadV1
+	if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.TextBody != "" || payload.HTMLBody != "<p>Caller content</p>" {
+		t.Fatalf("payload body = text %q, html %q", payload.TextBody, payload.HTMLBody)
+	}
+}
+
+func TestSendRejectsDedicatedTemplateKeys(t *testing.T) {
+	for _, key := range []string{"otp", "password_reset", " otp "} {
+		enq := &enqueuerStub{}
+		_, err := testService(enq).Send(context.Background(), dtoemail.SendRequest{
+			Type: "info", To: []string{"person@example.com"}, TemplateKey: key,
+			TemplateData: map[string]any{"Code": "123456", "ResetURL": "https://evil.example/token", "ExpiresInMinutes": 5},
+		})
+		if err == nil || enq.calls != 0 {
+			t.Errorf("Send template %q error/calls = %v/%d, want rejection before enqueue", key, err, enq.calls)
+		}
+	}
+}
+
 func TestAppNameRejectsNewline(t *testing.T) {
 	_, err := testService(&enqueuerStub{}).SendOTP(context.Background(), dtoemail.OTPRequest{
 		To: "person@example.com", Code: "482913", ExpiresInMinutes: 5, AppName: "Example\nInjected",

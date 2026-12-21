@@ -38,6 +38,18 @@ func TestValidateRetentionDaysCannotOverflow(t *testing.T) {
 	}
 }
 
+func TestOutboxPublishTimeoutFromEnv(t *testing.T) {
+	t.Setenv("OUTBOX_PUBLISH_TIMEOUT", "250ms")
+	if got := FromEnv().Outbox.PublishTimeout; got != 250*time.Millisecond {
+		t.Fatalf("publish timeout = %s, want 250ms", got)
+	}
+	cfg := validConfig()
+	cfg.Outbox.PublishTimeout = 0
+	if problems := cfg.validateWorkers(); len(problems) != 1 || !strings.Contains(problems[0], "OUTBOX_PUBLISH_TIMEOUT") {
+		t.Fatalf("validateWorkers = %v, want publish timeout error", problems)
+	}
+}
+
 func TestRabbitMQQueuesFromChannels(t *testing.T) {
 	t.Setenv("RABBITMQ_URL", "amqp://localhost:5673/")
 	got := FromEnv().RabbitMQ.Queues
@@ -60,7 +72,7 @@ func validConfig() Config {
 		},
 		API:       API{Key: strings.Repeat("k", 32)},
 		RabbitMQ:  RabbitMQ{URL: "amqp://test:test@localhost:5672/"},
-		Outbox:    Outbox{BatchSize: 100, PollInterval: 1},
+		Outbox:    Outbox{BatchSize: 100, PollInterval: 1, PublishTimeout: time.Second},
 		Retention: Retention{Days: 90},
 		MCP:       MCP{Addr: "127.0.0.1:8081"},
 	}

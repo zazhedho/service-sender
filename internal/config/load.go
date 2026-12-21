@@ -53,8 +53,9 @@ func FromEnv() Config {
 		API:      API{Key: gokit.GetEnv("EMAIL_API_KEY", "")},
 		RabbitMQ: RabbitMQ{URL: gokit.GetEnv("RABBITMQ_URL", ""), Queues: queues},
 		Outbox: Outbox{
-			BatchSize:    gokit.GetEnv("OUTBOX_BATCH_SIZE", 100),
-			PollInterval: gokit.GetEnv("OUTBOX_POLL_INTERVAL", time.Second),
+			BatchSize:      gokit.GetEnv("OUTBOX_BATCH_SIZE", 100),
+			PollInterval:   gokit.GetEnv("OUTBOX_POLL_INTERVAL", time.Second),
+			PublishTimeout: gokit.GetEnv("OUTBOX_PUBLISH_TIMEOUT", 10*time.Second),
 		},
 		Retention: Retention{Days: gokit.GetEnv("EMAIL_RETENTION_DAYS", 90)},
 		Email:     emailFromEnv(appName),

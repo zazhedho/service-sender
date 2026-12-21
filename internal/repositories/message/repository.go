@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,8 @@ import (
 type Repository struct {
 	db *gorm.DB
 }
+
+const outboxPersistenceTimeout = 5 * time.Second
 
 func NewRepository(db *gorm.DB) *Repository { return &Repository{db: db} }
 
@@ -35,9 +38,17 @@ func (r *Repository) Find(ctx context.Context, id string) (domainmessage.Job, er
 }
 
 func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessage) ([]domainmessage.Job, error) {
-	jobs := make([]domainmessage.Job, 0, len(items))
+	jobs := make([]domainmessage.Job, len(items))
+	order := make([]int, len(items))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		return items[order[i]].Job.Recipient < items[order[j]].Job.Recipient
+	})
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, item := range items {
+		for _, itemIndex := range order {
+			item := items[itemIndex]
 			job := item.Job
 			if job.IdempotencyKey != nil && *job.IdempotencyKey == "" {
 				job.IdempotencyKey = nil
@@ -51,7 +62,7 @@ func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessa
 					if !bytes.Equal(existing.RequestHash, job.RequestHash) {
 						return domainmessage.ErrIdempotencyConflict
 					}
-					jobs = append(jobs, *existing)
+					jobs[itemIndex] = *existing
 					continue
 				}
 				result := tx.Clauses(clause.OnConflict{
@@ -73,7 +84,7 @@ func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessa
 					if !bytes.Equal(existing.RequestHash, job.RequestHash) {
 						return domainmessage.ErrIdempotencyConflict
 					}
-					jobs = append(jobs, *existing)
+					jobs[itemIndex] = *existing
 					continue
 				}
 			} else if err := tx.Create(&job).Error; err != nil {
@@ -85,7 +96,7 @@ func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessa
 			if err := tx.Create(&outbox).Error; err != nil {
 				return fmt.Errorf("insert message outbox: %w", err)
 			}
-			jobs = append(jobs, job)
+			jobs[itemIndex] = job
 		}
 		return nil
 	})
@@ -116,49 +127,80 @@ func (r *Repository) ProcessOutbox(ctx context.Context, limit int, now time.Time
 	if fn == nil {
 		return 0, errors.New("outbox processor is nil")
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	processed := 0
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var entries []domainmessage.OutboxEntry
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("next_try_at <= ?", now).Order("next_try_at ASC").Limit(limit).Find(&entries).Error; err != nil {
-			return fmt.Errorf("select message outbox: %w", err)
+	err := r.db.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+		var claims []struct {
+			JobID      string
+			RoutingKey string
+			Attempts   int
 		}
-		if len(entries) == 0 {
+		if selectErr := tx.Model(&domainmessage.OutboxEntry{}).Select("job_id", "routing_key", "attempts").
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("next_try_at <= ?", now).Order("next_try_at ASC, job_id ASC").Limit(limit).Find(&claims).Error; selectErr != nil {
+			return fmt.Errorf("select message outbox: %w", selectErr)
+		}
+		if len(claims) == 0 {
 			return nil
 		}
-		results := fn(ctx, entries)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		byID := make(map[string]domainmessage.OutboxResult, len(results))
-		for _, result := range results {
-			if _, duplicate := byID[result.JobID]; duplicate {
-				return fmt.Errorf("duplicate outbox result for %s", result.JobID)
+		ctxDone := ctx.Done()
+	claimLoop:
+		for _, claim := range claims {
+			select {
+			case <-ctxDone:
+				break claimLoop
+			default:
 			}
-			byID[result.JobID] = result
-		}
-		if len(byID) != len(entries) {
-			return fmt.Errorf("outbox processor returned %d results for %d entries", len(byID), len(entries))
-		}
-		for _, entry := range entries {
-			result, ok := byID[entry.JobID]
-			if !ok {
+			var payload struct{ Payload []byte }
+			if payloadErr := tx.Model(&domainmessage.OutboxEntry{}).Select("payload").Where("job_id = ?", claim.JobID).Take(&payload).Error; payloadErr != nil {
+				return fmt.Errorf("load message outbox payload: %w", payloadErr)
+			}
+			entry := domainmessage.OutboxEntry{JobID: claim.JobID, RoutingKey: claim.RoutingKey, Attempts: claim.Attempts, Payload: payload.Payload}
+			results := fn(ctx, []domainmessage.OutboxEntry{entry})
+			if len(results) == 0 {
+				select {
+				case <-ctxDone:
+					break claimLoop
+				default:
+				}
 				return fmt.Errorf("outbox processor omitted result for %s", entry.JobID)
 			}
+			if len(results) != 1 || results[0].JobID != entry.JobID {
+				return fmt.Errorf("outbox processor returned invalid result for %s", entry.JobID)
+			}
+			result := results[0]
+			if !result.Published {
+				select {
+				case <-ctxDone:
+					break claimLoop
+				default:
+				}
+			}
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxPersistenceTimeout)
+			persistTx := tx.WithContext(persistCtx)
 			if result.Published {
-				if err := tx.Model(&domainmessage.Job{}).Where("id = ? AND status = ?", entry.JobID, domainmessage.StatusQueued).
+				if err := persistTx.Model(&domainmessage.Job{}).Where("id = ? AND status = ?", entry.JobID, domainmessage.StatusQueued).
 					Updates(map[string]any{"status": domainmessage.StatusPublished, "published_at": now, "updated_at": now}).Error; err != nil {
+					cancel()
 					return fmt.Errorf("mark message published: %w", err)
 				}
-				if err := tx.Where("job_id = ?", entry.JobID).Delete(&domainmessage.OutboxEntry{}).Error; err != nil {
+				if err := persistTx.Where("job_id = ?", entry.JobID).Delete(&domainmessage.OutboxEntry{}).Error; err != nil {
+					cancel()
 					return fmt.Errorf("delete published outbox: %w", err)
 				}
-			} else if err := tx.Model(&domainmessage.OutboxEntry{}).Where("job_id = ?", entry.JobID).
+			} else if err := persistTx.Model(&domainmessage.OutboxEntry{}).Where("job_id = ?", entry.JobID).
 				UpdateColumns(map[string]any{"attempts": gorm.Expr("attempts + 1"), "next_try_at": result.NextTryAt}).Error; err != nil {
+				cancel()
 				return fmt.Errorf("back off message outbox: %w", err)
 			}
+			cancel()
+			processed++
+			if !result.Published {
+				break
+			}
 		}
-		processed = len(entries)
 		return nil
 	})
 	if err != nil {

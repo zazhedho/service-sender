@@ -46,17 +46,17 @@ curl -X POST http://localhost:8080/api/email/send \
   -d '{"type":"info","to":["person@example.com"],"subject":"Account update","text_body":"Your account was updated."}'
 ```
 
-The send request accepts `type`, `to`, `sender_id`, `subject`, `text_body`, `html_body`, `reply_to`, `template_key`, `template_data`, and `idempotency_key`. The type must be `campaign`, `info`, or `notification`. Provide text or HTML content. Limits are 50 recipients, 200 subject characters, 10,000 text characters, 50,000 HTML characters, and 100 characters for template and idempotency keys.
+The send request accepts `type`, `to`, `sender_id`, `subject`, `text_body`, `html_body`, `reply_to`, `template_key`, `template_data`, and `idempotency_key`. The type must be `campaign`, `info`, or `notification`. Without `template_key`, the service queues the supplied text and HTML as-is; it does not fill a missing body from a default template. Provide text or HTML content. Limits are 50 recipients, 200 subject characters, 10,000 text characters, 50,000 HTML characters, and 100 characters for template and idempotency keys.
 
-OTP and password-reset requests accept one recipient, an optional `app_name` and `sender_id`, and an optional `idempotency_key`. Password-reset URLs must use HTTPS and may be restricted with `EMAIL_RESET_URL_HOSTS`. HTTP reset URLs are accepted only when `APP_ENV=development`.
+OTP and password-reset requests accept one recipient, an optional `app_name` and `sender_id`, and an optional `idempotency_key`. Generic sends cannot use the `otp` or `password_reset` template keys; use the dedicated endpoints. Password-reset URLs must use HTTPS outside development and must match `EMAIL_RESET_URL_HOSTS`, which is required outside development. HTTP reset URLs are accepted only when `APP_ENV=development`.
 
 Each recipient gets a separate job. Recipients are trimmed, lowercased, and deduplicated in request order. A successful response contains `jobs` with `job_id`, `recipient`, and `status`. Reusing an idempotency key with the same request returns the existing job; reusing it with different content returns 409 for the entire request.
 
-Built-in template keys are `campaign_default`, `info_default`, `notification_default`, `otp`, and `password_reset`. Template values are rendered before enqueueing. See [the email module guide](docs/modules/email.md) for template fields and operational behavior.
+Built-in template keys are `campaign_default`, `info_default`, `notification_default`, `otp`, and `password_reset`. The first three are optional on generic sends; `otp` and `password_reset` are reserved for their dedicated endpoints. Template values are rendered before enqueueing. See [the email module guide](docs/modules/email.md) for template fields and operational behavior.
 
 ## Message flow and retention
 
-The request transaction inserts message metadata and a complete JSON payload into `message_outbox`. A relay publishes to RabbitMQ with publisher confirms. It removes an outbox row only after an ack. If RabbitMQ is unavailable, the API still accepts durable requests and the relay retries with exponential backoff up to five minutes.
+The request transaction inserts message metadata and a complete JSON payload into `message_outbox`. A relay publishes to RabbitMQ with publisher confirms, with each publish bounded by `OUTBOX_PUBLISH_TIMEOUT` (10 seconds by default). It removes an outbox row only after an ack. On the first publish error in a batch, it backs off that row and leaves later rows for the next tick. If RabbitMQ is unavailable, the API still accepts durable requests and the relay retries with exponential backoff up to five minutes.
 
 Email bodies, attachments, OTP codes, and reset URLs are held in the outbox only until RabbitMQ confirms publication. The `messages` table stores metadata, not message bodies. Completed jobs in `sent` or `failed` are retained for `EMAIL_RETENTION_DAYS` (90 by default); unfinished jobs are never removed automatically.
 
@@ -70,7 +70,7 @@ When enabled, one shared MCP server registers tools from each module:
 - `send_email` queues email through the same service as the HTTP API. Success means accepted and queued, not delivered. Attachments are Base64 and limited to 10 MiB decoded per request; attachment bytes multiplied by recipients may not exceed 25 MiB.
 - `get_message_status` reads a job and provider events when configured.
 
-The MCP endpoint is `/mcp` and requires `Authorization: Bearer <MCP_SERVER_KEY>`. `BREVO_API_KEY` enables Brevo event lookup; it is optional. MCP shares the service's sender list and queue behavior.
+The MCP endpoint is `/mcp` and requires `Authorization: Bearer <MCP_SERVER_KEY>`. When enabled, `MCP_SERVER_KEY` must be at least 32 characters and cannot be a placeholder outside development. The default `MCP_ADDR=127.0.0.1:8081` binds loopback, so a containerized MCP server is unreachable from outside the container; Compose sets `0.0.0.0:8081`. `BREVO_API_KEY` enables Brevo event lookup; it is optional. MCP shares the service's sender list and queue behavior.
 
 ## Configuration
 
@@ -82,6 +82,9 @@ The MCP endpoint is `/mcp` and requires `Authorization: Bearer <MCP_SERVER_KEY>`
 - `EMAIL_IDEMPOTENCY_SECRET` is the HMAC key for request hashes and must contain at least 32 characters.
 - `EMAIL_VERIFIED_SENDERS` is a JSON array of unique `{id,email,name}` objects. `EMAIL_DEFAULT_SENDER_ID` must match one entry.
 - `EMAIL_APP_NAME` overrides `APP_NAME` in built-in templates.
+- `EMAIL_RESET_URL_HOSTS` is the comma-separated allowlist for reset URLs and is required outside development.
+- `OUTBOX_PUBLISH_TIMEOUT` bounds each RabbitMQ publish and confirm wait; default `10s`.
+- When MCP is enabled, `MCP_SERVER_KEY` must have at least 32 characters; placeholders are rejected outside development.
 - `RUN_MIGRATION` defaults to true. Disable it when migrations are managed separately.
 
 Placeholder secrets are rejected outside development. Keep real values in a secret manager or an untracked `.env` file.
@@ -100,7 +103,11 @@ PostgreSQL and RabbitMQ integration tests run when `SERVICE_SENDER_TEST_DATABASE
 
 ## Docker deployment
 
-PostgreSQL and RabbitMQ are external dependencies. Configure their reachable URLs in `.env`, then start the service:
+PostgreSQL and RabbitMQ are external dependencies. On the VPS, Compose lets the container reach host PostgreSQL with `DB_HOST=host.docker.internal`; set `DB_SSLMODE=require` because the server certificate is self-signed and `verify-full` cannot validate it. Set `DB_USERNAME=service_sender` for both service-sender and worker-sender. The worker must not run migrations. Compose maps `host.docker.internal` to the host gateway.
+
+Compose publishes the API and MCP ports only on `127.0.0.1`; the container MCP listener uses `0.0.0.0:8081`. `stop_grace_period` is 30 seconds to cover the 5-second shutdown delay, 15-second HTTP shutdown timeout, and margin for relay drain.
+
+Then start the service:
 
 ```sh
 docker compose pull

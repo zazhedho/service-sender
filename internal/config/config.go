@@ -53,8 +53,9 @@ type Queue struct {
 }
 
 type Outbox struct {
-	BatchSize    int
-	PollInterval time.Duration
+	BatchSize      int
+	PollInterval   time.Duration
+	PublishTimeout time.Duration
 }
 
 type Retention struct{ Days int }

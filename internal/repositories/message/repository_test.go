@@ -124,6 +124,69 @@ func TestEnqueueConcurrentSameKeyOneJob(t *testing.T) {
 	assertCounts(t, db, 1, 1)
 }
 
+func TestEnqueueOverlappingRecipientsDoesNotDeadlock(t *testing.T) {
+	db := pgtest.Open(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(10)
+	if err := db.Exec(`CREATE OR REPLACE FUNCTION service_sender_test_pause_idempotent_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.idempotency_key = 'deadlock-key' THEN PERFORM pg_sleep(0.1); END IF;
+  RETURN NEW;
+END;
+$$`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TRIGGER service_sender_test_pause_idempotent_insert BEFORE INSERT ON messages FOR EACH ROW EXECUTE FUNCTION service_sender_test_pause_idempotent_insert()`).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Exec(`DROP TRIGGER IF EXISTS service_sender_test_pause_idempotent_insert ON messages`).Error
+		_ = db.Exec(`DROP FUNCTION IF EXISTS service_sender_test_pause_idempotent_insert()`).Error
+	})
+
+	repo := NewRepository(db)
+	requests := [][]domainmessage.NewMessage{
+		{newMessage("a@example.com", "deadlock-key", []byte("same"), domainmessage.StatusQueued), newMessage("b@example.com", "deadlock-key", []byte("same"), domainmessage.StatusQueued)},
+		{newMessage("b@example.com", "deadlock-key", []byte("same"), domainmessage.StatusQueued), newMessage("a@example.com", "deadlock-key", []byte("same"), domainmessage.StatusQueued)},
+	}
+	start := make(chan struct{})
+	type result struct {
+		index int
+		jobs  []domainmessage.Job
+		err   error
+	}
+	results := make(chan result, len(requests))
+	for requestIndex, request := range requests {
+		requestIndex := requestIndex
+		request := request
+		go func() {
+			<-start
+			jobs, err := repo.Enqueue(context.Background(), request)
+			results <- result{index: requestIndex, jobs: jobs, err: err}
+		}()
+	}
+	close(start)
+	for range requests {
+		got := <-results
+		i := got.index
+		request := requests[i]
+		if got.err != nil {
+			t.Fatalf("Enqueue request %d error = %v", i, got.err)
+		}
+		if len(got.jobs) != len(request) {
+			t.Fatalf("Enqueue request %d jobs = %d, want %d", i, len(got.jobs), len(request))
+		}
+		for j := range request {
+			if got.jobs[j].Recipient != request[j].Job.Recipient {
+				t.Fatalf("Enqueue request %d job[%d] recipient = %q, want request order %q", i, j, got.jobs[j].Recipient, request[j].Job.Recipient)
+			}
+		}
+	}
+}
+
 func TestProcessOutboxPublishes(t *testing.T) {
 	db := pgtest.Open(t)
 	repo := NewRepository(db)
@@ -201,10 +264,11 @@ func TestProcessOutboxSkipLocked(t *testing.T) {
 			seen[entry.JobID]++
 			mu.Unlock()
 		}
-		if calls.Add(1) == 1 {
+		switch calls.Add(1) {
+		case 1:
 			close(firstEntered)
 			<-releaseFirst
-		} else {
+		case 2:
 			close(secondEntered)
 		}
 		return outboxResults(entries, true, time.Time{})
@@ -252,10 +316,48 @@ func TestProcessOutboxCtxCanceledInsideFn(t *testing.T) {
 		cancel()
 		return outboxResults(entries, true, time.Time{})
 	})
-	if !errors.Is(err, context.Canceled) || processed != 0 {
-		t.Fatalf("ProcessOutbox = %d, %v; want canceled, 0", processed, err)
+	if err != nil || processed != 1 {
+		t.Fatalf("ProcessOutbox = %d, %v; want one confirmed entry committed", processed, err)
 	}
-	assertCounts(t, db, 2, 2)
+	var published, queued int64
+	if err := db.Table("messages").Where("status = ?", domainmessage.StatusPublished).Count(&published).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("messages").Where("status = ?", domainmessage.StatusQueued).Count(&queued).Error; err != nil {
+		t.Fatal(err)
+	}
+	if published != 1 || queued != 1 {
+		t.Fatalf("published/queued jobs = %d/%d, want 1/1", published, queued)
+	}
+	assertCounts(t, db, 2, 1)
+}
+
+func TestProcessOutboxLoadsOnePayloadAtATime(t *testing.T) {
+	db := pgtest.Open(t)
+	repo := NewRepository(db)
+	for i := 0; i < 4; i++ {
+		item := newMessage(fmt.Sprintf("payload-%d@example.com", i), "", []byte(fmt.Sprintf("hash-%d", i)), domainmessage.StatusQueued)
+		item.Outbox.Payload = []byte(fmt.Sprintf("large-payload-%d", i))
+		if _, err := repo.Enqueue(context.Background(), []domainmessage.NewMessage{item}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	processed, err := repo.ProcessOutbox(context.Background(), 10, time.Now().Add(time.Second), func(_ context.Context, entries []domainmessage.OutboxEntry) []domainmessage.OutboxResult {
+		if len(entries) != 1 {
+			t.Errorf("callback received %d payloads, want one", len(entries))
+		}
+		if len(entries) > 0 {
+			got = append(got, string(entries[0].Payload))
+		}
+		return outboxResults(entries, true, time.Time{})
+	})
+	if err != nil || processed != 4 {
+		t.Fatalf("ProcessOutbox = %d, %v; want 4, nil", processed, err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("payload callbacks = %d, want one per row", len(got))
+	}
 }
 
 func TestDeleteFinishedBefore(t *testing.T) {

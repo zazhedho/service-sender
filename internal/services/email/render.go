@@ -88,18 +88,3 @@ func validateRenderedContent(subject, textBody, htmlBody, templateKey, idempoten
 	}
 	return nil
 }
-
-func defaultTemplateKey(messageType string) string {
-	switch messageType {
-	case "campaign":
-		return "campaign_default"
-	case "info":
-		return "info_default"
-	case "notification":
-		return "notification_default"
-	case "otp", "password_reset":
-		return messageType
-	default:
-		return ""
-	}
-}

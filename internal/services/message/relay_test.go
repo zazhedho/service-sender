@@ -10,6 +10,14 @@ import (
 	domainmessage "service-sender/internal/domain/message"
 )
 
+type contextBlockingPublisher struct{ calls int }
+
+func (p *contextBlockingPublisher) Publish(ctx context.Context, _, _ string, _ []byte) error {
+	p.calls++
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 func TestRelayOnceAckPublishes(t *testing.T) {
 	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
 	repo := &repositoryStub{entries: []domainmessage.OutboxEntry{
@@ -50,6 +58,29 @@ func TestRelayOnceErrorBacksOff(t *testing.T) {
 				t.Fatalf("result = %+v, want backoff %s", repo.results, tc.wait)
 			}
 		})
+	}
+}
+
+func TestRelayOnceStopsBatchAfterPublishTimeout(t *testing.T) {
+	repo := &repositoryStub{entries: []domainmessage.OutboxEntry{
+		{JobID: "job-1", RoutingKey: "message.email.v1", Payload: []byte("one")},
+		{JobID: "job-2", RoutingKey: "message.email.v1", Payload: []byte("two")},
+	}}
+	pub := &contextBlockingPublisher{}
+	svc := NewService(repo, pub, Options{BatchSize: 2, PublishTimeout: 20 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	start := time.Now()
+	_, err := svc.RelayOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("RelayOnce took %s, want it bounded by the publish context", elapsed)
+	}
+	if pub.calls != 1 || len(repo.results) != 1 || repo.results[0].Published {
+		t.Fatalf("publish calls/results = %d/%+v, want one failed publish and no later entry", pub.calls, repo.results)
 	}
 }
 

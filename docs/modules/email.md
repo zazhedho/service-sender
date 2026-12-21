@@ -21,12 +21,12 @@ All successful requests return 202 with `jobs[{job_id, recipient, status}]`. Thi
 - `EMAIL_VERIFIED_SENDERS`: strict JSON array of unique `{id,email,name}` senders. Addresses must be bare email addresses; the operator verifies them with the provider.
 - `EMAIL_DEFAULT_SENDER_ID`: ID of one configured sender. A request may select a different configured ID with `sender_id`.
 - `EMAIL_APP_NAME`: default template name; falls back to `APP_NAME`.
-- `EMAIL_RESET_URL_HOSTS`: optional comma-separated host allowlist for reset URLs.
+- `EMAIL_RESET_URL_HOSTS`: comma-separated host allowlist for reset URLs; required outside development.
 - `APP_ENV`: HTTP reset URLs are allowed only in `development`; otherwise reset links must use HTTPS.
 
 ## Templates and limits
 
-Template keys: `campaign_default`, `info_default`, `notification_default`, `otp`, and `password_reset`. The first three support `Subject`/`AppName` plus their template-specific values: `Headline`, `Message`, `CTAURL`, `CTALabel`; `Title`, `Message`, `Reference`; and `Title`, `Message`, `Timestamp`, `ActionURL`, `ActionLabel`, respectively. OTP and reset templates use trusted app name data and ignore caller-supplied `Subject` or `AppName` template values.
+Template keys: `campaign_default`, `info_default`, `notification_default`, `otp`, and `password_reset`. Without a template key, generic sends use the supplied content as-is, including an empty text or HTML body when the other body is supplied. The first three templates are optional for generic sends and support `Subject`/`AppName` plus their template-specific values: `Headline`, `Message`, `CTAURL`, `CTALabel`; `Title`, `Message`, `Reference`; and `Title`, `Message`, `Timestamp`, `ActionURL`, `ActionLabel`, respectively. Generic sends reject `otp` and `password_reset`; those keys are used only by the dedicated endpoints. OTP and reset templates use trusted app name data and ignore caller-supplied `Subject` or `AppName` template values.
 
 Requests support up to 50 recipients. Addresses are trimmed, lowercased, and deduplicated in order. Subject, text, and HTML limits are 200, 10,000, and 50,000 characters. Decoded attachments are limited to 10 MiB per request, and attachment bytes multiplied by recipient count may not exceed 25 MiB. Attachments are accepted through MCP only.
 

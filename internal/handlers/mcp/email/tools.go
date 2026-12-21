@@ -125,5 +125,6 @@ func isEmailInputError(err error) bool {
 		errors.Is(err, domainemail.ErrTooManyRecipients) || errors.Is(err, domainemail.ErrAttachmentsTooLarge) ||
 		errors.Is(err, domainemail.ErrInvalidResetURL) || errors.Is(err, domainemail.ErrInvalidAppName) ||
 		errors.Is(err, domainemail.ErrNoRecipients) || errors.Is(err, domainemail.ErrInvalidEmail) ||
-		errors.Is(err, domainemail.ErrInvalidContent) || errors.Is(err, domainemail.ErrInvalidType)
+		errors.Is(err, domainemail.ErrInvalidContent) || errors.Is(err, domainemail.ErrInvalidType) ||
+		errors.Is(err, domainemail.ErrDedicatedTemplate)
 }

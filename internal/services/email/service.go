@@ -62,6 +62,9 @@ func (s *Service) Send(ctx context.Context, req dtoemail.SendRequest) ([]domainm
 	if req.Type != "campaign" && req.Type != "info" && req.Type != "notification" {
 		return nil, domainemail.ErrInvalidType
 	}
+	if templateKey := strings.TrimSpace(req.TemplateKey); templateKey == "otp" || templateKey == "password_reset" {
+		return nil, domainemail.ErrDedicatedTemplate
+	}
 	return s.send(ctx, sendInput{
 		messageType: req.Type, recipients: req.To, senderID: req.SenderID, subject: req.Subject,
 		textBody: req.TextBody, htmlBody: req.HTMLBody, replyTo: req.ReplyTo, templateKey: req.TemplateKey,
@@ -132,9 +135,6 @@ func (s *Service) send(ctx context.Context, input sendInput) ([]domainmessage.Jo
 		return nil, err
 	}
 	templateKey := strings.TrimSpace(input.templateKey)
-	if templateKey == "" {
-		templateKey = defaultTemplateKey(input.messageType)
-	}
 	idempotencyKey := strings.TrimSpace(input.idempotencyKey)
 	if input.replyTo != "" {
 		input.replyTo = strings.TrimSpace(input.replyTo)

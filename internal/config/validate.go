@@ -136,6 +136,9 @@ func (c Config) validateWorkers() []string {
 	if c.Outbox.PollInterval <= 0 {
 		problems = append(problems, "OUTBOX_POLL_INTERVAL must be greater than zero")
 	}
+	if c.Outbox.PublishTimeout <= 0 {
+		problems = append(problems, "OUTBOX_PUBLISH_TIMEOUT must be greater than zero")
+	}
 	if c.Retention.Days < 1 || c.Retention.Days > maxRetentionDays {
 		problems = append(problems, "EMAIL_RETENTION_DAYS must be between 1 and 106751")
 	}
@@ -159,6 +162,9 @@ func (c Config) validateEmail() []string {
 	if strings.TrimSpace(c.Email.AppName) == "" || strings.ContainsAny(c.Email.AppName, "\r\n") || len([]rune(c.Email.AppName)) > 100 {
 		problems = append(problems, "EMAIL_APP_NAME must be nonempty, at most 100 characters, and contain no newlines")
 	}
+	if !c.isDevelopment() && len(c.Email.ResetURLHosts) == 0 {
+		problems = append(problems, "EMAIL_RESET_URL_HOSTS must contain at least one host outside development")
+	}
 	return problems
 }
 
@@ -180,8 +186,8 @@ func (c Config) validateMCP() []string {
 	if err != nil || host == "" || !validPort(port) {
 		problems = append(problems, "MCP_ADDR must contain a valid host and port")
 	}
-	if c.MCP.ServerKey == "" || strings.IndexFunc(c.MCP.ServerKey, unicode.IsSpace) >= 0 {
-		problems = append(problems, "MCP_SERVER_KEY is required and must not contain whitespace")
+	if len(c.MCP.ServerKey) < 32 || strings.IndexFunc(c.MCP.ServerKey, unicode.IsSpace) >= 0 {
+		problems = append(problems, "MCP_SERVER_KEY must be at least 32 characters and must not contain whitespace")
 	}
 	return problems
 }
@@ -191,10 +197,14 @@ func (c Config) validatePlaceholders() []string {
 		return nil
 	}
 	var problems []string
-	for _, secret := range []struct{ key, value string }{
+	secrets := []struct{ key, value string }{
 		{"EMAIL_API_KEY", c.API.Key}, {"EMAIL_IDEMPOTENCY_SECRET", c.Email.IdempotencySecret},
-		{"MCP_SERVER_KEY", c.MCP.ServerKey}, {"BREVO_API_KEY", c.MCP.BrevoAPIKey},
-	} {
+		{"BREVO_API_KEY", c.MCP.BrevoAPIKey},
+	}
+	if c.MCP.Enabled {
+		secrets = append(secrets, struct{ key, value string }{"MCP_SERVER_KEY", c.MCP.ServerKey})
+	}
+	for _, secret := range secrets {
 		value := strings.ToLower(strings.TrimSpace(secret.value))
 		if strings.HasPrefix(value, "change_me") || strings.HasPrefix(value, "changeme") || strings.HasPrefix(value, "your_") {
 			problems = append(problems, secret.key+" must be replaced outside development")

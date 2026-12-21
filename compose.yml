@@ -19,4 +19,4 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    stop_grace_period: 10s
+    stop_grace_period: 30s

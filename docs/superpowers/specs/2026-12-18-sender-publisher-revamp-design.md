@@ -172,7 +172,7 @@ GET  /api/messages/:job_id      status satu job, kanal apa pun
 - `app_name` diambil dari body. Header `X-App-Name` dihapus. `app_name` divalidasi: tidak boleh
   ada baris baru, maksimal 100 karakter.
 - `reset_url` wajib `https://` (`http://` hanya diizinkan saat `APP_ENV=development`).
-  Opsional: allowlist host lewat `EMAIL_RESET_URL_HOSTS`.
+  Host reset URL harus cocok dengan `EMAIL_RESET_URL_HOSTS`, yang wajib diisi di luar development.
 - `sender_id` memilih dari `EMAIL_VERIFIED_SENDERS`. Jika kosong, dipakai `EMAIL_DEFAULT_SENDER_ID`.
 - **Idempotency:** `idempotency_key` unik per penerima. Untuk tiap penerima, `request_hash` =
   HMAC-SHA256 (kunci `EMAIL_IDEMPOTENCY_SECRET`) atas isi kanonik **pesan untuk penerima itu**
@@ -198,9 +198,9 @@ GET  /api/messages/:job_id      status satu job, kanal apa pun
 | `failed` | worker | gagal permanen atau percobaan habis |
 
 Transisi yang sah:
-`queued→published`, `published→processing`, `processing→retrying|sent|failed`,
+`queued→published|processing`, `published→processing`, `processing→retrying|sent|failed`,
 `retrying→processing|failed`.
-`sent` dan `failed` adalah status akhir. Matriks transisi berada di `domain/email/status.go` dan
+`sent` dan `failed` adalah status akhir. Matriks transisi berada di `domain/message/status.go` dan
 dipakai di test. Worker menegakkannya lewat `WHERE status IN (...)` (lihat kontrak).
 
 Status "delivered", "opened", dan seterusnya **tidak** disimpan. Event itu dibaca langsung dari
@@ -403,10 +403,10 @@ untuk secret membuat start gagal di luar development.
 | `EMAIL_IDEMPOTENCY_SECRET` | wajib, minimal 32 karakter; kunci HMAC untuk `request_hash` |
 | `EMAIL_VERIFIED_SENDERS`, `EMAIL_DEFAULT_SENDER_ID` | daftar sender (format sekarang) dan sender bawaan |
 | `EMAIL_APP_NAME` | nama aplikasi bawaan untuk template |
-| `EMAIL_RESET_URL_HOSTS` | opsional, allowlist host `reset_url` |
+| `EMAIL_RESET_URL_HOSTS` | allowlist host `reset_url`, wajib di luar development |
 | `EMAIL_RETENTION_DAYS` | bawaan 90 |
-| `OUTBOX_BATCH_SIZE`, `OUTBOX_POLL_INTERVAL` | bawaan 100 dan 1s |
-| `MCP_ENABLED`, `MCP_ADDR`, `MCP_SERVER_KEY`, `BREVO_API_KEY` | seperti sekarang |
+| `OUTBOX_BATCH_SIZE`, `OUTBOX_POLL_INTERVAL`, `OUTBOX_PUBLISH_TIMEOUT` | bawaan 100, 1s, dan 10s |
+| `MCP_ENABLED`, `MCP_ADDR`, `MCP_SERVER_KEY`, `BREVO_API_KEY` | MCP key minimal 32 karakter dan bukan placeholder di luar development |
 
 Semua env SMTP, OTP, RESET, JWT, Redis, dan login dihapus. `.env.example` dan README diperbarui.
 

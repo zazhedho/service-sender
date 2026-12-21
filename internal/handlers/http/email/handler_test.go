@@ -102,6 +102,13 @@ func TestSend400Validation(t *testing.T) {
 	}
 }
 
+func TestIDGenerationFailureIsServerError(t *testing.T) {
+	status, _ := emailErrorResponse(domainemail.ErrIDGeneration)
+	if status != http.StatusInternalServerError {
+		t.Fatalf("emailErrorResponse(ErrIDGeneration) status = %d, want 500", status)
+	}
+}
+
 func TestOTP202(t *testing.T) {
 	service := &serviceStub{jobs: testJobs()}
 	response := perform(t, service, http.MethodPost, "/api/email/otp", `{"to":"person@example.com","code":"482913","expires_in_minutes":5}`, "secret")

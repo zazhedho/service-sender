@@ -15,18 +15,26 @@ func (s *Service) RelayOnce(ctx context.Context) (int, error) {
 	return s.repo.ProcessOutbox(ctx, s.options.BatchSize, now, func(ctx context.Context, entries []domainmessage.OutboxEntry) []domainmessage.OutboxResult {
 		results := make([]domainmessage.OutboxResult, 0, len(entries))
 		for _, entry := range entries {
+			if ctx.Err() != nil {
+				break
+			}
 			err := errors.New("message publisher is unavailable")
 			if s.publisher != nil {
-				err = s.publisher.Publish(ctx, entry.RoutingKey, entry.JobID, entry.Payload)
+				publishCtx, cancel := context.WithTimeout(ctx, s.options.PublishTimeout)
+				err = s.publisher.Publish(publishCtx, entry.RoutingKey, entry.JobID, entry.Payload)
+				cancel()
 			}
 			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
 				if entry.Attempts >= 10 {
 					logus.Logf(logus.LevelWarn, "outbox publish retry; job_id=%s attempts=%d: %v", entry.JobID, entry.Attempts+1, err)
 				}
 				results = append(results, domainmessage.OutboxResult{
 					JobID: entry.JobID, NextTryAt: now.Add(retryDelay(entry.Attempts)),
 				})
-				continue
+				break
 			}
 			results = append(results, domainmessage.OutboxResult{JobID: entry.JobID, Published: true})
 		}

@@ -57,6 +57,21 @@ func TestRunMigrateOnlyDoesNotListen(t *testing.T) {
 	}
 }
 
+func TestMigrateOnlySkipsRabbitMQPublisher(t *testing.T) {
+	cfg := appTestConfig()
+	cfg.Migrate.Only = true
+	a, err := newApp(context.Background(), cfg, deps{
+		openDB: func(config.Database, string) (*gorm.DB, *sql.DB, error) { return nil, nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if a.publisher != nil {
+		t.Fatal("migrate-only app created a RabbitMQ publisher")
+	}
+}
+
 func TestMCPBindErrorFailsStartup(t *testing.T) {
 	cfg := appTestConfig()
 	cfg.MCP = config.MCP{Enabled: true, Addr: "bad address", ServerKey: "fake-key"}
@@ -121,7 +136,7 @@ func appTestConfig() config.Config {
 		Migrate:   config.Migrate{Path: "file://migrations"},
 		API:       config.API{Key: strings.Repeat("k", 32)},
 		RabbitMQ:  config.RabbitMQ{URL: "amqp://test:test@localhost:5672/"},
-		Outbox:    config.Outbox{BatchSize: 100, PollInterval: time.Second},
+		Outbox:    config.Outbox{BatchSize: 100, PollInterval: time.Second, PublishTimeout: time.Second},
 		Retention: config.Retention{Days: 90},
 		MCP:       config.MCP{Addr: "127.0.0.1:8081"},
 	}

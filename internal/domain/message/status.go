@@ -14,7 +14,7 @@ const (
 func CanTransition(from, to Status) bool {
 	switch from {
 	case StatusQueued:
-		return to == StatusPublished
+		return to == StatusPublished || to == StatusProcessing
 	case StatusPublished:
 		return to == StatusProcessing
 	case StatusProcessing:

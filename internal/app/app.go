@@ -137,11 +137,13 @@ func newApp(ctx context.Context, cfg config.Config, d deps) (*App, error) {
 	if a.db, a.sqlDB, err = openDB(cfg.Database, cfg.App.Timezone); err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	queues := make([]rabbitmq.QueueSpec, 0, len(cfg.RabbitMQ.Queues))
-	for _, queue := range cfg.RabbitMQ.Queues {
-		queues = append(queues, rabbitmq.QueueSpec{Queue: queue.Name, RoutingKey: queue.RoutingKey})
+	if !cfg.Migrate.Only {
+		queues := make([]rabbitmq.QueueSpec, 0, len(cfg.RabbitMQ.Queues))
+		for _, queue := range cfg.RabbitMQ.Queues {
+			queues = append(queues, rabbitmq.QueueSpec{Queue: queue.Name, RoutingKey: queue.RoutingKey})
+		}
+		a.publisher = rabbitmq.New(cfg.RabbitMQ.URL, queues)
 	}
-	a.publisher = rabbitmq.New(cfg.RabbitMQ.URL, queues)
 	if cfg.MCP.Enabled {
 		mcp, handler := mcpserver.New(cfg.MCP)
 		a.mcp = mcp
