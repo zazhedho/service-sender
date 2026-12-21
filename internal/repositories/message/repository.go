@@ -131,7 +131,13 @@ func (r *Repository) ProcessOutbox(ctx context.Context, limit int, now time.Time
 		return 0, err
 	}
 	processed := 0
-	err := r.db.WithContext(context.WithoutCancel(ctx)).Transaction(func(tx *gorm.DB) error {
+	// The tx outlives ctx so confirmed results can be saved on shutdown, but only for
+	// outboxPersistenceTimeout: after that, a stuck query or commit is aborted.
+	txCtx, cancelTx := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelTx()
+	stopGrace := context.AfterFunc(ctx, func() { time.AfterFunc(outboxPersistenceTimeout, cancelTx) })
+	defer stopGrace()
+	err := r.db.WithContext(txCtx).Transaction(func(tx *gorm.DB) error {
 		var claims []struct {
 			JobID      string
 			RoutingKey string
