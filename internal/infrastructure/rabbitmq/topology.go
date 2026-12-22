@@ -13,7 +13,12 @@ func declareTopology(channel *amqp.Channel, queues []QueueSpec) error {
 		}
 	}
 	for _, spec := range queues {
-		args := amqp.Table{"x-queue-type": "quorum", "x-dead-letter-exchange": "messages.dlx"}
+		args := amqp.Table{
+			"x-queue-type":           "quorum",
+			"x-dead-letter-exchange": "messages.dlx",
+			"x-dead-letter-strategy": "at-least-once",
+			"x-overflow":             "reject-publish",
+		}
 		if _, err := channel.QueueDeclare(spec.Queue, true, false, false, false, args); err != nil {
 			return fmt.Errorf("declare queue %s: %w", spec.Queue, err)
 		}

@@ -38,6 +38,11 @@ WHERE id = $1
 RETURNING id, type, sender_id, recipient, subject, status, attempts;
 ```
 
+Workers may narrow this claim with the `x-sender-attempt` RabbitMQ header. A message without this
+header may claim only `queued` or `published` jobs with `attempts = 0`. A retry message may claim
+only a `retrying` job whose `attempts` equals the header value. If a claim fails for a non-terminal
+job, reject it without requeue so RabbitMQ routes it to the DLQ as described below.
+
 `queued` is allowed because RabbitMQ can deliver a message before the relay commits `published`. The transition matrix is `queued -> published|processing`, `published -> processing`, `processing -> retrying|sent|failed`, and `retrying -> processing|failed`. A worker sets `sent` only after provider acceptance:
 
 ```sql

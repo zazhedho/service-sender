@@ -30,6 +30,14 @@ func TestPublishDeclaresTopologyAndConfirms(t *testing.T) {
 			t.Fatalf("queue %s was not declared: %v", name, err)
 		}
 	}
+	if _, err := channel.QueueDeclare("message.email", true, false, false, false, amqp091.Table{
+		"x-queue-type":           "quorum",
+		"x-dead-letter-exchange": "messages.dlx",
+		"x-dead-letter-strategy": "at-least-once",
+		"x-overflow":             "reject-publish",
+	}); err != nil {
+		t.Fatalf("main queue lacks at-least-once dead-lettering arguments: %v", err)
+	}
 	delivery, ok, err := channel.Get("message.email", true)
 	if err != nil || !ok {
 		t.Fatalf("Get published message = %t, %v", ok, err)
