@@ -1,4 +1,4 @@
-package serviceemail
+package email
 
 import (
 	"bytes"
@@ -6,40 +6,36 @@ import (
 	htmltemplate "html/template"
 	"strings"
 	texttemplate "text/template"
-)
 
-var ErrTemplateNotFound = fmt.Errorf("email template not found")
-var ErrSubjectRequired = fmt.Errorf("subject is required")
+	domainemail "service-sender/internal/domain/email"
+)
 
 func renderEmailContent(reqSubject, reqText, reqHTML, templateKey string, templateData map[string]any, appName string) (string, string, string, error) {
 	subject := strings.TrimSpace(reqSubject)
 	textBody := strings.TrimSpace(reqText)
 	htmlBody := strings.TrimSpace(reqHTML)
-
 	key := strings.TrimSpace(templateKey)
 	if key == "" {
 		if subject == "" {
-			return "", "", "", ErrSubjectRequired
+			return "", "", "", domainemail.ErrSubjectRequired
 		}
 		if textBody == "" && htmlBody == "" {
-			return "", "", "", ErrEmailBodyRequired
+			return "", "", "", domainemail.ErrBodyRequired
 		}
 		return subject, textBody, htmlBody, nil
 	}
-
 	tpl, ok := defaultTemplates[key]
 	if !ok {
-		return "", "", "", ErrTemplateNotFound
+		return "", "", "", domainemail.ErrTemplateNotFound
 	}
-
-	data := map[string]any{
-		"AppName": appName,
-		"Subject": subject,
+	data := map[string]any{"AppName": appName, "Subject": subject}
+	for name, value := range templateData {
+		data[name] = value
 	}
-	for k, v := range templateData {
-		data[k] = v
+	if key == "otp" || key == "password_reset" {
+		delete(data, "Subject")
+		data["AppName"] = appName
 	}
-
 	renderedSubject, err := renderTextTemplate("email_subject", tpl.Subject, data)
 	if err != nil {
 		return "", "", "", fmt.Errorf("render subject: %w", err)
@@ -52,15 +48,22 @@ func renderEmailContent(reqSubject, reqText, reqHTML, templateKey string, templa
 	if err != nil {
 		return "", "", "", fmt.Errorf("render html: %w", err)
 	}
-
-	if strings.TrimSpace(textBody) != "" {
+	if textBody != "" {
 		renderedText = textBody
 	}
-	if strings.TrimSpace(htmlBody) != "" {
+	if htmlBody != "" {
 		renderedHTML = htmlBody
 	}
-
-	return strings.TrimSpace(renderedSubject), strings.TrimSpace(renderedText), strings.TrimSpace(renderedHTML), nil
+	renderedSubject = strings.TrimSpace(renderedSubject)
+	renderedText = strings.TrimSpace(renderedText)
+	renderedHTML = strings.TrimSpace(renderedHTML)
+	if renderedSubject == "" {
+		return "", "", "", domainemail.ErrSubjectRequired
+	}
+	if renderedText == "" && renderedHTML == "" {
+		return "", "", "", domainemail.ErrBodyRequired
+	}
+	return renderedSubject, renderedText, renderedHTML, nil
 }
 
 func renderTextTemplate(name, content string, data map[string]any) (string, error) {
@@ -68,7 +71,6 @@ func renderTextTemplate(name, content string, data map[string]any) (string, erro
 	if err != nil {
 		return "", err
 	}
-
 	var buf bytes.Buffer
 	if err := tpl.Execute(&buf, data); err != nil {
 		return "", err
@@ -81,7 +83,6 @@ func renderHTMLTemplate(name, content string, data map[string]any) (string, erro
 	if err != nil {
 		return "", err
 	}
-
 	var buf bytes.Buffer
 	if err := tpl.Execute(&buf, data); err != nil {
 		return "", err

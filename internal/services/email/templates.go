@@ -1,4 +1,4 @@
-package serviceemail
+package email
 
 type emailTemplate struct {
 	Subject string
@@ -121,6 +121,50 @@ Salam,
       </td>
     </tr>
   </table>
+</body>
+</html>`,
+	},
+	"otp": {
+		Subject: "Kode verifikasi",
+		Text: `Kode verifikasi pendaftaran kamu: {{.Code}}
+Kode ini akan kadaluarsa dalam {{.ExpiresInMinutes}} menit.
+Jika kamu tidak merasa mendaftar, abaikan email ini.`,
+		HTML: `<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="UTF-8"><title>Kode Verifikasi - {{.AppName}}</title></head>
+<body style="margin:0;padding:40px 20px;font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:#f8f9fa;color:#1a1a2e;">
+  <main style="max-width:480px;margin:auto;padding:32px;background:#fff;border-radius:12px;text-align:center;">
+    <h1>{{.AppName}}</h1>
+    <h2>Verifikasi Akun Anda</h2>
+    <p>Gunakan kode verifikasi berikut untuk menyelesaikan pendaftaran akun Anda:</p>
+    <p style="font-size:36px;font-weight:700;letter-spacing:8px;">{{.Code}}</p>
+    <p>Kode ini akan kadaluarsa dalam <strong>{{.ExpiresInMinutes}} menit</strong>.</p>
+    <p>Jangan bagikan kode ini kepada siapapun termasuk pihak yang mengaku dari {{.AppName}}.</p>
+    <p>Jika Anda tidak merasa mendaftar di {{.AppName}}, abaikan email ini.</p>
+  </main>
+</body>
+</html>`,
+	},
+	"password_reset": {
+		Subject: "Reset password",
+		Text: `Kami menerima permintaan reset password untuk akun {{.AppName}}.
+Link reset: {{.ResetURL}}
+Link ini kadaluarsa dalam {{.ExpiresInMinutes}} menit.
+Jika kamu tidak meminta reset, abaikan email ini.`,
+		HTML: `<!DOCTYPE html>
+<html lang="id">
+<head><meta charset="UTF-8"><title>Reset Password - {{.AppName}}</title></head>
+<body style="margin:0;padding:40px 20px;font-family:'Segoe UI',Tahoma,Arial,sans-serif;background:#f8f9fa;color:#1a1a2e;">
+  <main style="max-width:480px;margin:auto;padding:32px;background:#fff;border-radius:12px;text-align:center;">
+    <h1>{{.AppName}}</h1>
+    <h2>Reset Password</h2>
+    <p>Kami menerima permintaan reset password untuk akun Anda.</p>
+    <p><a href="{{.ResetURL}}" style="background:#2563eb;color:#fff;text-decoration:none;padding:12px 18px;border-radius:10px;">Reset Password</a></p>
+    <p>Jika tombol di atas tidak berfungsi, salin link berikut ke browser Anda:</p>
+    <p><a href="{{.ResetURL}}">{{.ResetURL}}</a></p>
+    <p>Link ini kadaluarsa dalam <strong>{{.ExpiresInMinutes}} menit</strong>.</p>
+    <p>Jika Anda tidak meminta reset password, abaikan email ini.</p>
+  </main>
 </body>
 </html>`,
 	},
