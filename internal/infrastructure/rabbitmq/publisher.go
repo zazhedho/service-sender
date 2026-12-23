@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"sync"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/zazhedho/logus"
 )
 
 var (
@@ -152,7 +152,7 @@ func (p *Publisher) run() {
 			case closeErr = <-channelClosed:
 			}
 			if closeErr != nil {
-				log.Printf("RabbitMQ connection or channel closed: %v", closeErr)
+				logus.Logf(logus.LevelWarn, "RabbitMQ connection or channel closed: %v", closeErr)
 			}
 			p.clearConnection(conn)
 			_ = channel.Close()
