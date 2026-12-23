@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -144,10 +145,14 @@ func (p *Publisher) run() {
 		if err == nil {
 			p.setConnection(conn, channel, returns, networkConn)
 			backoff = time.Second
+			var closeErr *amqp.Error
 			select {
 			case <-p.stop:
-			case <-connectionClosed:
-			case <-channelClosed:
+			case closeErr = <-connectionClosed:
+			case closeErr = <-channelClosed:
+			}
+			if closeErr != nil {
+				log.Printf("RabbitMQ connection or channel closed: %v", closeErr)
 			}
 			p.clearConnection(conn)
 			_ = channel.Close()
