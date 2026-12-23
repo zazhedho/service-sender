@@ -16,9 +16,9 @@ import (
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/golang-migrate/migrate/v4/database/postgres" // Register the PostgreSQL migration driver.
+	_ "github.com/golang-migrate/migrate/v4/source/file"       // Register the file migration source driver.
+	_ "github.com/jackc/pgx/v5/stdlib"                         // Register the pgx database/sql driver.
 	"gorm.io/gorm"
 
 	"service-sender/internal/config"

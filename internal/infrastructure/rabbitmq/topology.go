@@ -6,8 +6,10 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
+const deadLetterExchange = "messages.dlx"
+
 func declareTopology(channel *amqp.Channel, queues []QueueSpec) error {
-	for _, exchange := range []string{"messages", "messages.dlx"} {
+	for _, exchange := range []string{"messages", deadLetterExchange} {
 		if err := channel.ExchangeDeclare(exchange, "direct", true, false, false, false, nil); err != nil {
 			return fmt.Errorf("declare exchange %s: %w", exchange, err)
 		}
@@ -15,7 +17,7 @@ func declareTopology(channel *amqp.Channel, queues []QueueSpec) error {
 	for _, spec := range queues {
 		args := amqp.Table{
 			"x-queue-type":           "quorum",
-			"x-dead-letter-exchange": "messages.dlx",
+			"x-dead-letter-exchange": deadLetterExchange,
 			"x-dead-letter-strategy": "at-least-once",
 			"x-overflow":             "reject-publish",
 		}
@@ -29,7 +31,7 @@ func declareTopology(channel *amqp.Channel, queues []QueueSpec) error {
 		if _, err := channel.QueueDeclare(dlq, true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 			return fmt.Errorf("declare dead-letter queue %s: %w", dlq, err)
 		}
-		if err := channel.QueueBind(dlq, spec.RoutingKey, "messages.dlx", false, nil); err != nil {
+		if err := channel.QueueBind(dlq, spec.RoutingKey, deadLetterExchange, false, nil); err != nil {
 			return fmt.Errorf("bind dead-letter queue %s: %w", dlq, err)
 		}
 	}

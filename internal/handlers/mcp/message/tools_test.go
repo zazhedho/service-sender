@@ -98,7 +98,7 @@ func callTool(t *testing.T, service *serviceStub, args map[string]any) *mcpsdk.C
 	return result
 }
 
-func decodeOutput(t *testing.T, value any, output any) {
+func decodeOutput(t *testing.T, value, output any) {
 	t.Helper()
 	encoded, err := json.Marshal(value)
 	if err != nil {

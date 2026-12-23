@@ -97,7 +97,10 @@ go vet ./...
 go test -race -count=1 ./...
 gofmt -l .
 make lint
+make hook-install
 ```
+
+The installed Git hooks run `make lint` on commit and `make lint && make test` on push.
 
 PostgreSQL and RabbitMQ integration tests run when `SERVICE_SENDER_TEST_DATABASE_URL` and `SERVICE_SENDER_TEST_RABBITMQ_URL` are set. They are skipped when the corresponding variable is unset.
 

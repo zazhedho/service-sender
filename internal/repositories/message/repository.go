@@ -19,7 +19,16 @@ type Repository struct {
 	db *gorm.DB
 }
 
-const outboxPersistenceTimeout = 5 * time.Second
+const (
+	outboxPersistenceTimeout = 5 * time.Second
+	outboxJobIDCondition     = "job_id = ?"
+)
+
+type outboxClaim struct {
+	JobID      string
+	RoutingKey string
+	Attempts   int
+}
 
 func NewRepository(db *gorm.DB) *Repository { return &Repository{db: db} }
 
@@ -49,54 +58,17 @@ func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessa
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, itemIndex := range order {
 			item := items[itemIndex]
-			job := item.Job
-			if job.IdempotencyKey != nil && *job.IdempotencyKey == "" {
-				job.IdempotencyKey = nil
-			}
-			if job.IdempotencyKey != nil {
-				existing, err := findIdempotent(ctx, tx, job)
-				if err != nil {
-					return err
-				}
-				if existing != nil {
-					if !bytes.Equal(existing.RequestHash, job.RequestHash) {
-						return domainmessage.ErrIdempotencyConflict
-					}
-					jobs[itemIndex] = *existing
-					continue
-				}
-				result := tx.Clauses(clause.OnConflict{
-					Columns:     []clause.Column{{Name: "channel"}, {Name: "idempotency_key"}, {Name: "recipient"}},
-					TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "idempotency_key IS NOT NULL"}}},
-					DoNothing:   true,
-				}).Create(&job)
-				if result.Error != nil {
-					return fmt.Errorf("insert message: %w", result.Error)
-				}
-				if result.RowsAffected == 0 {
-					existing, err = findIdempotent(ctx, tx, job)
-					if err != nil {
-						return err
-					}
-					if existing == nil {
-						return errors.New("message conflict row disappeared")
-					}
-					if !bytes.Equal(existing.RequestHash, job.RequestHash) {
-						return domainmessage.ErrIdempotencyConflict
-					}
-					jobs[itemIndex] = *existing
-					continue
-				}
-			} else if err := tx.Create(&job).Error; err != nil {
-				return fmt.Errorf("insert message: %w", err)
-			}
-
-			outbox := item.Outbox
-			outbox.JobID = job.ID
-			if err := tx.Create(&outbox).Error; err != nil {
-				return fmt.Errorf("insert message outbox: %w", err)
+			job, exists, err := insertMessage(ctx, tx, item)
+			if err != nil {
+				return err
 			}
 			jobs[itemIndex] = job
+			if exists {
+				continue
+			}
+			if err := insertOutbox(tx, item.Outbox, job.ID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -104,6 +76,66 @@ func (r *Repository) Enqueue(ctx context.Context, items []domainmessage.NewMessa
 		return nil, fmt.Errorf("enqueue messages: %w", err)
 	}
 	return jobs, nil
+}
+
+func insertMessage(ctx context.Context, tx *gorm.DB, item domainmessage.NewMessage) (domainmessage.Job, bool, error) {
+	job := item.Job
+	if job.IdempotencyKey != nil && *job.IdempotencyKey == "" {
+		job.IdempotencyKey = nil
+	}
+	if job.IdempotencyKey == nil {
+		if err := tx.Create(&job).Error; err != nil {
+			return domainmessage.Job{}, false, fmt.Errorf("insert message: %w", err)
+		}
+		return job, false, nil
+	}
+	return insertIdempotentMessage(ctx, tx, job)
+}
+
+func insertIdempotentMessage(ctx context.Context, tx *gorm.DB, job domainmessage.Job) (domainmessage.Job, bool, error) {
+	existing, err := findIdempotent(ctx, tx, job)
+	if err != nil {
+		return domainmessage.Job{}, false, err
+	}
+	if existing != nil {
+		matched, err := matchIdempotentMessage(existing, job)
+		return matched, true, err
+	}
+	result := tx.Clauses(clause.OnConflict{
+		Columns:     []clause.Column{{Name: "channel"}, {Name: "idempotency_key"}, {Name: "recipient"}},
+		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "idempotency_key IS NOT NULL"}}},
+		DoNothing:   true,
+	}).Create(&job)
+	if result.Error != nil {
+		return domainmessage.Job{}, false, fmt.Errorf("insert message: %w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		existing, err = findIdempotent(ctx, tx, job)
+		if err != nil {
+			return domainmessage.Job{}, false, err
+		}
+		matched, err := matchIdempotentMessage(existing, job)
+		return matched, true, err
+	}
+	return job, false, nil
+}
+
+func matchIdempotentMessage(existing *domainmessage.Job, job domainmessage.Job) (domainmessage.Job, error) {
+	if existing == nil {
+		return domainmessage.Job{}, errors.New("message conflict row disappeared")
+	}
+	if !bytes.Equal(existing.RequestHash, job.RequestHash) {
+		return domainmessage.Job{}, domainmessage.ErrIdempotencyConflict
+	}
+	return *existing, nil
+}
+
+func insertOutbox(tx *gorm.DB, outbox domainmessage.OutboxEntry, jobID string) error {
+	outbox.JobID = jobID
+	if err := tx.Create(&outbox).Error; err != nil {
+		return fmt.Errorf("insert message outbox: %w", err)
+	}
+	return nil
 }
 
 func findIdempotent(ctx context.Context, tx *gorm.DB, job domainmessage.Job) (*domainmessage.Job, error) {
@@ -138,72 +170,20 @@ func (r *Repository) ProcessOutbox(ctx context.Context, limit int, now time.Time
 	stopGrace := context.AfterFunc(ctx, func() { time.AfterFunc(outboxPersistenceTimeout, cancelTx) })
 	defer stopGrace()
 	err := r.db.WithContext(txCtx).Transaction(func(tx *gorm.DB) error {
-		var claims []struct {
-			JobID      string
-			RoutingKey string
-			Attempts   int
+		claims, err := selectOutboxClaims(tx, limit, now)
+		if err != nil {
+			return err
 		}
-		if selectErr := tx.Model(&domainmessage.OutboxEntry{}).Select("job_id", "routing_key", "attempts").
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("next_try_at <= ?", now).Order("next_try_at ASC, job_id ASC").Limit(limit).Find(&claims).Error; selectErr != nil {
-			return fmt.Errorf("select message outbox: %w", selectErr)
-		}
-		if len(claims) == 0 {
-			return nil
-		}
-		ctxDone := ctx.Done()
-	claimLoop:
 		for _, claim := range claims {
-			select {
-			case <-ctxDone:
-				break claimLoop
-			default:
+			if contextDone(ctx) {
+				break
 			}
-			var payload struct{ Payload []byte }
-			if payloadErr := tx.Model(&domainmessage.OutboxEntry{}).Select("payload").Where("job_id = ?", claim.JobID).Take(&payload).Error; payloadErr != nil {
-				return fmt.Errorf("load message outbox payload: %w", payloadErr)
+			count, keepGoing, err := r.processOutboxClaim(ctx, tx, claim, now, fn)
+			if err != nil {
+				return err
 			}
-			entry := domainmessage.OutboxEntry{JobID: claim.JobID, RoutingKey: claim.RoutingKey, Attempts: claim.Attempts, Payload: payload.Payload}
-			results := fn(ctx, []domainmessage.OutboxEntry{entry})
-			if len(results) == 0 {
-				select {
-				case <-ctxDone:
-					break claimLoop
-				default:
-				}
-				return fmt.Errorf("outbox processor omitted result for %s", entry.JobID)
-			}
-			if len(results) != 1 || results[0].JobID != entry.JobID {
-				return fmt.Errorf("outbox processor returned invalid result for %s", entry.JobID)
-			}
-			result := results[0]
-			if !result.Published {
-				select {
-				case <-ctxDone:
-					break claimLoop
-				default:
-				}
-			}
-			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxPersistenceTimeout)
-			persistTx := tx.WithContext(persistCtx)
-			if result.Published {
-				if err := persistTx.Model(&domainmessage.Job{}).Where("id = ? AND status = ?", entry.JobID, domainmessage.StatusQueued).
-					Updates(map[string]any{"status": domainmessage.StatusPublished, "published_at": now, "updated_at": now}).Error; err != nil {
-					cancel()
-					return fmt.Errorf("mark message published: %w", err)
-				}
-				if err := persistTx.Where("job_id = ?", entry.JobID).Delete(&domainmessage.OutboxEntry{}).Error; err != nil {
-					cancel()
-					return fmt.Errorf("delete published outbox: %w", err)
-				}
-			} else if err := persistTx.Model(&domainmessage.OutboxEntry{}).Where("job_id = ?", entry.JobID).
-				UpdateColumns(map[string]any{"attempts": gorm.Expr("attempts + 1"), "next_try_at": result.NextTryAt}).Error; err != nil {
-				cancel()
-				return fmt.Errorf("back off message outbox: %w", err)
-			}
-			cancel()
-			processed++
-			if !result.Published {
+			processed += count
+			if !keepGoing {
 				break
 			}
 		}
@@ -213,6 +193,73 @@ func (r *Repository) ProcessOutbox(ctx context.Context, limit int, now time.Time
 		return 0, fmt.Errorf("process message outbox: %w", err)
 	}
 	return processed, nil
+}
+
+func selectOutboxClaims(tx *gorm.DB, limit int, now time.Time) ([]outboxClaim, error) {
+	var claims []outboxClaim
+	err := tx.Model(&domainmessage.OutboxEntry{}).Select("job_id", "routing_key", "attempts").
+		Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+		Where("next_try_at <= ?", now).Order("next_try_at ASC, job_id ASC").Limit(limit).Find(&claims).Error
+	if err != nil {
+		return nil, fmt.Errorf("select message outbox: %w", err)
+	}
+	return claims, nil
+}
+
+func (r *Repository) processOutboxClaim(ctx context.Context, tx *gorm.DB, claim outboxClaim, now time.Time, fn func(context.Context, []domainmessage.OutboxEntry) []domainmessage.OutboxResult) (int, bool, error) {
+	var payload struct{ Payload []byte }
+	if err := tx.Model(&domainmessage.OutboxEntry{}).Select("payload").Where(outboxJobIDCondition, claim.JobID).Take(&payload).Error; err != nil {
+		return 0, false, fmt.Errorf("load message outbox payload: %w", err)
+	}
+	entry := domainmessage.OutboxEntry{JobID: claim.JobID, RoutingKey: claim.RoutingKey, Attempts: claim.Attempts, Payload: payload.Payload}
+	results := fn(ctx, []domainmessage.OutboxEntry{entry})
+	if len(results) == 0 {
+		if contextDone(ctx) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("outbox processor omitted result for %s", entry.JobID)
+	}
+	if len(results) != 1 || results[0].JobID != entry.JobID {
+		return 0, false, fmt.Errorf("outbox processor returned invalid result for %s", entry.JobID)
+	}
+	result := results[0]
+	if !result.Published && contextDone(ctx) {
+		return 0, false, nil
+	}
+	if err := persistOutboxResult(ctx, tx, entry.JobID, result, now); err != nil {
+		return 0, false, err
+	}
+	return 1, result.Published, nil
+}
+
+func contextDone(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+func persistOutboxResult(ctx context.Context, tx *gorm.DB, jobID string, result domainmessage.OutboxResult, now time.Time) error {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxPersistenceTimeout)
+	defer cancel()
+	persistTx := tx.WithContext(persistCtx)
+	if result.Published {
+		if err := persistTx.Model(&domainmessage.Job{}).Where("id = ? AND status = ?", jobID, domainmessage.StatusQueued).
+			Updates(map[string]any{"status": domainmessage.StatusPublished, "published_at": now, "updated_at": now}).Error; err != nil {
+			return fmt.Errorf("mark message published: %w", err)
+		}
+		if err := persistTx.Where(outboxJobIDCondition, jobID).Delete(&domainmessage.OutboxEntry{}).Error; err != nil {
+			return fmt.Errorf("delete published outbox: %w", err)
+		}
+		return nil
+	}
+	if err := persistTx.Model(&domainmessage.OutboxEntry{}).Where(outboxJobIDCondition, jobID).
+		UpdateColumns(map[string]any{"attempts": gorm.Expr("attempts + 1"), "next_try_at": result.NextTryAt}).Error; err != nil {
+		return fmt.Errorf("back off message outbox: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) DeleteFinishedBefore(ctx context.Context, before time.Time, limit int) (int64, error) {

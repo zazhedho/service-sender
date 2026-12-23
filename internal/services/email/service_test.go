@@ -217,43 +217,48 @@ func TestPasswordResetSubjectDoesNotUseRequestAppName(t *testing.T) {
 	}
 }
 
+type resetURLCase struct {
+	name    string
+	url     string
+	allow   bool
+	hosts   []string
+	wantErr bool
+}
+
 func TestResetURLRules(t *testing.T) {
-	cases := []struct {
-		name    string
-		url     string
-		allow   bool
-		hosts   []string
-		wantErr bool
-	}{
+	cases := []resetURLCase{
 		{name: "http requires opt in", url: "http://reset.example.com/token", hosts: []string{"reset.example.com"}, wantErr: true},
 		{name: "http allowed", url: "http://reset.example.com/token", allow: true, hosts: []string{"reset.example.com"}},
 		{name: "javascript rejected", url: "javascript:alert(1)", allow: true, wantErr: true},
 		{name: "host allowlist", url: "https://evil.example.com/token", hosts: []string{"reset.example.com"}, wantErr: true},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			enq := &enqueuerStub{}
-			svc := testServiceWithOptions(enq, Options{AllowHTTPResetURL: tc.allow, ResetURLHosts: tc.hosts})
-			jobs, err := svc.SendPasswordReset(context.Background(), dtoemail.PasswordResetRequest{
-				To: "person@example.com", ResetURL: tc.url, ExpiresInMinutes: 15,
-			})
-			if tc.wantErr {
-				if !errors.Is(err, domainemail.ErrInvalidResetURL) || enq.calls != 0 {
-					t.Fatalf("SendPasswordReset error/calls = %v/%d", err, enq.calls)
-				}
-				return
-			}
-			if err != nil || len(jobs) != 1 {
-				t.Fatalf("SendPasswordReset = (%+v, %v)", jobs, err)
-			}
-			var payload domainemail.PayloadV1
-			if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(payload.Subject, tc.url) {
-				t.Fatalf("reset URL leaked into subject %q", payload.Subject)
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { assertResetURLRule(t, tc) })
+	}
+}
+
+func assertResetURLRule(t *testing.T, tc resetURLCase) {
+	t.Helper()
+	enq := &enqueuerStub{}
+	svc := testServiceWithOptions(enq, Options{AllowHTTPResetURL: tc.allow, ResetURLHosts: tc.hosts})
+	jobs, err := svc.SendPasswordReset(context.Background(), dtoemail.PasswordResetRequest{
+		To: "person@example.com", ResetURL: tc.url, ExpiresInMinutes: 15,
+	})
+	if tc.wantErr {
+		if !errors.Is(err, domainemail.ErrInvalidResetURL) || enq.calls != 0 {
+			t.Fatalf("SendPasswordReset error/calls = %v/%d", err, enq.calls)
+		}
+		return
+	}
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("SendPasswordReset = (%+v, %v)", jobs, err)
+	}
+	var payload domainemail.PayloadV1
+	if err := json.Unmarshal(enq.items[0].Outbox.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payload.Subject, tc.url) {
+		t.Fatalf("reset URL leaked into subject %q", payload.Subject)
 	}
 }
 

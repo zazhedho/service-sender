@@ -127,7 +127,7 @@ func TestPasswordReset400BadURL(t *testing.T) {
 
 func TestXAppNameHeaderIgnored(t *testing.T) {
 	service := &serviceStub{jobs: testJobs()}
-	response := performWithHeader(t, service, http.MethodPost, "/api/email/otp", `{"to":"person@example.com","code":"482913","expires_in_minutes":5}`, "secret", "X-App-Name", "Evil")
+	response := performWithHeaders(t, service, http.MethodPost, "/api/email/otp", `{"to":"person@example.com","code":"482913","expires_in_minutes":5}`, "secret", map[string]string{"X-App-Name": "Evil"})
 	if response.Code != http.StatusAccepted || service.otpRequest.AppName != "" {
 		t.Fatalf("status/app_name = %d/%q, want 202/empty", response.Code, service.otpRequest.AppName)
 	}
@@ -138,10 +138,10 @@ func testJobs() []domainmessage.Job {
 }
 
 func perform(t *testing.T, service *serviceStub, method, path, body, apiKey string) *httptest.ResponseRecorder {
-	return performWithHeader(t, service, method, path, body, apiKey, "X-API-Key", apiKey)
+	return performWithHeaders(t, service, method, path, body, apiKey, nil)
 }
 
-func performWithHeader(t *testing.T, service *serviceStub, method, path, body, apiKey, header, value string) *httptest.ResponseRecorder {
+func performWithHeaders(t *testing.T, service *serviceStub, method, path, body, apiKey string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -151,7 +151,9 @@ func performWithHeader(t *testing.T, service *serviceStub, method, path, body, a
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-API-Key", apiKey)
-	request.Header.Set(header, value)
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
 	return response

@@ -118,9 +118,34 @@ type sendInput struct {
 }
 
 func (s *Service) send(ctx context.Context, input sendInput) ([]domainmessage.Job, error) {
-	recipients, err := normalizeRecipients(input.recipients)
+	prepared, err := s.prepareSend(input)
 	if err != nil {
 		return nil, err
+	}
+	items, err := s.newMessages(prepared)
+	if err != nil {
+		return nil, err
+	}
+	return s.enqueuer.Enqueue(ctx, items)
+}
+
+type preparedSend struct {
+	input          sendInput
+	recipients     []string
+	sender         domainemail.Sender
+	appName        string
+	subject        string
+	textBody       string
+	htmlBody       string
+	replyTo        *string
+	idempotencyKey *string
+	templateKey    *string
+}
+
+func (s *Service) prepareSend(input sendInput) (preparedSend, error) {
+	recipients, err := normalizeRecipients(input.recipients)
+	if err != nil {
+		return preparedSend{}, err
 	}
 	senderID := strings.TrimSpace(input.senderID)
 	if senderID == "" {
@@ -128,39 +153,32 @@ func (s *Service) send(ctx context.Context, input sendInput) ([]domainmessage.Jo
 	}
 	sender, ok := s.senders[senderID]
 	if !ok {
-		return nil, domainemail.ErrUnknownSender
+		return preparedSend{}, domainemail.ErrUnknownSender
 	}
 	appName, err := validateAppName(resolveAppName(input.appName, s.options.AppName))
 	if err != nil {
-		return nil, err
+		return preparedSend{}, err
 	}
 	templateKey := strings.TrimSpace(input.templateKey)
 	idempotencyKey := strings.TrimSpace(input.idempotencyKey)
 	if input.replyTo != "" {
 		input.replyTo = strings.TrimSpace(input.replyTo)
 		if !validEmail(input.replyTo) {
-			return nil, domainemail.ErrInvalidEmail
+			return preparedSend{}, domainemail.ErrInvalidEmail
 		}
 	}
 	subject, textBody, htmlBody, err := renderEmailContent(input.subject, input.textBody, input.htmlBody, templateKey, input.templateData, appName)
 	if err != nil {
-		return nil, err
+		return preparedSend{}, err
 	}
 	if err := validateRenderedContent(subject, textBody, htmlBody, templateKey, idempotencyKey); err != nil {
-		return nil, err
+		return preparedSend{}, err
 	}
-	attachmentBytes := 0
-	for _, attachment := range input.attachments {
-		if len(attachment.Content) > maxAttachmentBytes-attachmentBytes {
-			return nil, domainemail.ErrAttachmentsTooLarge
-		}
-		attachmentBytes += len(attachment.Content)
-	}
-	if attachmentBytes > 0 && attachmentBytes > maxAttachmentFanoutSize/len(recipients) {
-		return nil, domainemail.ErrAttachmentsTooLarge
+	if err := validateAttachments(input.attachments, len(recipients)); err != nil {
+		return preparedSend{}, err
 	}
 	if utf8.RuneCountInString(input.replyTo) > 254 {
-		return nil, domainemail.ErrInvalidEmail
+		return preparedSend{}, domainemail.ErrInvalidEmail
 	}
 	var replyTo *string
 	if input.replyTo != "" {
@@ -174,40 +192,70 @@ func (s *Service) send(ctx context.Context, input sendInput) ([]domainmessage.Jo
 	if templateKey != "" {
 		template = &templateKey
 	}
-	now := s.options.Now().UTC()
-	items := make([]domainmessage.NewMessage, 0, len(recipients))
-	for _, recipient := range recipients {
-		jobID := s.options.NewID()
-		if _, err := uuid.Parse(jobID); err != nil {
-			return nil, domainemail.ErrIDGeneration
+	return preparedSend{
+		input: input, recipients: recipients, sender: sender, appName: appName,
+		subject: subject, textBody: textBody, htmlBody: htmlBody,
+		replyTo: replyTo, idempotencyKey: key, templateKey: template,
+	}, nil
+}
+
+func validateAttachments(attachments []domainemail.Attachment, recipientCount int) error {
+	attachmentBytes := 0
+	for _, attachment := range attachments {
+		if len(attachment.Content) > maxAttachmentBytes-attachmentBytes {
+			return domainemail.ErrAttachmentsTooLarge
 		}
-		payload := domainemail.PayloadV1{
-			SchemaVersion: 1, JobID: jobID, Channel: string(domainmessage.ChannelEmail), Type: input.messageType,
-			From: domainemail.PayloadSender{Email: sender.Email, Name: sender.Name}, To: recipient, ReplyTo: replyTo,
-			Subject: subject, TextBody: textBody, HTMLBody: htmlBody, Attachments: make([]domainemail.PayloadAttachment, 0, len(input.attachments)),
-			AppName: appName, CreatedAt: now,
-		}
-		for _, attachment := range input.attachments {
-			payload.Attachments = append(payload.Attachments, domainemail.PayloadAttachment{
-				Name: attachment.Name, ContentBase64: base64.StdEncoding.EncodeToString(attachment.Content),
-			})
-		}
-		encoded, err := json.Marshal(payload)
-		if err != nil {
-			return nil, fmt.Errorf("marshal email payload: %w", err)
-		}
-		hash := requestHash(s.options.HashKey, payload, input.attachments)
-		subjectCopy := subject
-		job := domainmessage.Job{
-			ID: jobID, Channel: domainmessage.ChannelEmail, Type: input.messageType, SenderID: sender.ID,
-			Recipient: recipient, Subject: &subjectCopy, TemplateKey: template, IdempotencyKey: key,
-			RequestHash: hash, Status: domainmessage.StatusQueued, CreatedAt: now, UpdatedAt: now,
-		}
-		items = append(items, domainmessage.NewMessage{Job: job, Outbox: domainmessage.OutboxEntry{
-			JobID: jobID, RoutingKey: domainmessage.ChannelEmail.RoutingKey(), Payload: encoded, NextTryAt: now, CreatedAt: now,
-		}})
+		attachmentBytes += len(attachment.Content)
 	}
-	return s.enqueuer.Enqueue(ctx, items)
+	if attachmentBytes > 0 && attachmentBytes > maxAttachmentFanoutSize/recipientCount {
+		return domainemail.ErrAttachmentsTooLarge
+	}
+	return nil
+}
+
+func (s *Service) newMessages(prepared preparedSend) ([]domainmessage.NewMessage, error) {
+	now := s.options.Now().UTC()
+	items := make([]domainmessage.NewMessage, 0, len(prepared.recipients))
+	for _, recipient := range prepared.recipients {
+		item, err := s.newMessage(prepared, recipient, now)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func (s *Service) newMessage(prepared preparedSend, recipient string, now time.Time) (domainmessage.NewMessage, error) {
+	jobID := s.options.NewID()
+	if _, err := uuid.Parse(jobID); err != nil {
+		return domainmessage.NewMessage{}, domainemail.ErrIDGeneration
+	}
+	payload := domainemail.PayloadV1{
+		SchemaVersion: 1, JobID: jobID, Channel: string(domainmessage.ChannelEmail), Type: prepared.input.messageType,
+		From: domainemail.PayloadSender{Email: prepared.sender.Email, Name: prepared.sender.Name}, To: recipient, ReplyTo: prepared.replyTo,
+		Subject: prepared.subject, TextBody: prepared.textBody, HTMLBody: prepared.htmlBody, Attachments: make([]domainemail.PayloadAttachment, 0, len(prepared.input.attachments)),
+		AppName: prepared.appName, CreatedAt: now,
+	}
+	for _, attachment := range prepared.input.attachments {
+		payload.Attachments = append(payload.Attachments, domainemail.PayloadAttachment{
+			Name: attachment.Name, ContentBase64: base64.StdEncoding.EncodeToString(attachment.Content),
+		})
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return domainmessage.NewMessage{}, fmt.Errorf("marshal email payload: %w", err)
+	}
+	hash := requestHash(s.options.HashKey, payload, prepared.input.attachments)
+	subjectCopy := prepared.subject
+	job := domainmessage.Job{
+		ID: jobID, Channel: domainmessage.ChannelEmail, Type: prepared.input.messageType, SenderID: prepared.sender.ID,
+		Recipient: recipient, Subject: &subjectCopy, TemplateKey: prepared.templateKey, IdempotencyKey: prepared.idempotencyKey,
+		RequestHash: hash, Status: domainmessage.StatusQueued, CreatedAt: now, UpdatedAt: now,
+	}
+	return domainmessage.NewMessage{Job: job, Outbox: domainmessage.OutboxEntry{
+		JobID: jobID, RoutingKey: domainmessage.ChannelEmail.RoutingKey(), Payload: encoded, NextTryAt: now, CreatedAt: now,
+	}}, nil
 }
 
 func resolveAppName(request, configured string) string {

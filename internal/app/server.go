@@ -26,19 +26,50 @@ func (a *App) Serve(ctx context.Context) error {
 	if err := a.buildRoutes(); err != nil {
 		return a.closeAfter(err)
 	}
+	listener, err := a.listen(ctx)
+	if err != nil {
+		return a.closeAfter(err)
+	}
+	servers := a.servers(listener)
+	results := startServers(servers)
+	remaining, result := waitForFirstServer(ctx, results, len(servers))
+	if a.lifecycle != nil {
+		a.lifecycle.Drain()
+	}
+	deadline := time.Now().Add(a.cfg.HTTP.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancel()
+	result = errors.Join(result, a.shutdownServers(shutdownCtx, servers))
+	result = errors.Join(result, waitForServers(results, remaining))
+	result = errors.Join(result, a.closeBy(deadline))
+	if result == nil {
+		logus.Log(logus.LevelInfo, "Shutdown complete")
+	}
+	return result
+}
+
+func (a *App) listen(ctx context.Context) (net.Listener, error) {
 	listener := a.listener
 	if listener == nil {
 		var lc net.ListenConfig
 		var err error
 		listener, err = lc.Listen(ctx, "tcp", a.server.Addr)
 		if err != nil {
-			return a.closeAfter(fmt.Errorf("listen: %w", err))
+			return nil, fmt.Errorf("listen: %w", err)
 		}
 	}
+	return listener, nil
+}
+
+func (a *App) servers(listener net.Listener) []servingServer {
 	servers := []servingServer{{server: a.server, listener: listener}}
 	if a.mcpHTTP != nil {
 		servers = append(servers, servingServer{server: a.mcpHTTP, listener: a.mcpListener})
 	}
+	return servers
+}
+
+func startServers(servers []servingServer) <-chan serveResult {
 	for _, item := range servers {
 		logus.Log(logus.LevelInfo, "Listening on", item.listener.Addr())
 	}
@@ -46,7 +77,11 @@ func (a *App) Serve(ctx context.Context) error {
 	for _, item := range servers {
 		go func(item servingServer) { results <- serveResult{err: item.server.Serve(item.listener)} }(item)
 	}
-	remaining := len(servers)
+	return results
+}
+
+func waitForFirstServer(ctx context.Context, results <-chan serveResult, serverCount int) (int, error) {
+	remaining := serverCount
 	var result error
 	select {
 	case <-ctx.Done():
@@ -56,12 +91,11 @@ func (a *App) Serve(ctx context.Context) error {
 			result = fmt.Errorf("HTTP server stopped unexpectedly: %w", served.err)
 		}
 	}
-	if a.lifecycle != nil {
-		a.lifecycle.Drain()
-	}
-	deadline := time.Now().Add(a.cfg.HTTP.ShutdownTimeout)
-	shutdownCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-	defer cancel()
+	return remaining, result
+}
+
+func (a *App) shutdownServers(shutdownCtx context.Context, servers []servingServer) error {
+	var result error
 	if delay := a.cfg.HTTP.ShutdownDelay; delay > 0 {
 		select {
 		case <-time.After(delay):
@@ -79,17 +113,16 @@ func (a *App) Serve(ctx context.Context) error {
 			result = errors.Join(result, err)
 		}
 	}
+	return result
+}
+
+func waitForServers(results <-chan serveResult, remaining int) error {
+	var result error
 	for range remaining {
 		served := <-results
 		if served.err != nil && !errors.Is(served.err, http.ErrServerClosed) {
 			result = errors.Join(result, served.err)
 		}
-	}
-	if closeErr := a.closeBy(deadline); closeErr != nil {
-		result = errors.Join(result, closeErr)
-	}
-	if result == nil {
-		logus.Log(logus.LevelInfo, "Shutdown complete")
 	}
 	return result
 }
